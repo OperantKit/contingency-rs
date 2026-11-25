@@ -272,6 +272,7 @@ dependencies = [
  "anyhow",
  "cbindgen",
  "clap",
+ "contingency-dsl",
  "getrandom 0.2.17",
  "indexmap",
  "libc",
@@ -286,6 +287,11 @@ dependencies = [
  "uniffi",
  "wasm-bindgen",
 ]
+
+[[package]]
+name = "contingency-dsl"
+version = "0.1.0"
+source = "git+https://github.com/OperantKit/contingency-dsl-rs?tag=v0.1.1#5ca262b3d37eb7cf99f81d2682d28514c9dbc917"
 
 [[package]]
 name = "core-foundation"

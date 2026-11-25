@@ -68,14 +68,27 @@ fn main() -> contingency::Result<()> {
 | バインディング | C (`include/contingency.h`、cbindgen で生成)、Python (`python` 機能、モジュール名 `contingency_core`。`maturin develop` で今の仮想環境に入ります)、WebAssembly (`wasm32` ターゲット)、Swift/Kotlin (`uniffi` 機能)。どのバインディングも、スケジュールの spec を受け取って `spec::from_spec` で組み立てる口を持つので (`opk_from_spec`・`contingency_core.from_spec` (dict か JSON の文字列)・`Schedule.fromSpec`・`UniffiSchedule.fromSpec`)、この表のスケジュールはどれもそこから組めます。Python の `Outcome`・`Reinforcer`・`ResponseEvent` は contingency-py と同じ引数と既定値で作れます。`tests/python/` に pytest のテストと `contingency-conformance run` 用のアダプタがあります |
 | jsPsych プラグイン | [`jspsych/`](jspsych/README.ja.md): ブラウザで 1 試行のあいだ FR・VI・CRF・EXT を動かします |
 
-Cargo の機能 (feature) は `python`・`uniffi`・`serial` で、既定ではどれも無効です。
+Cargo の機能 (feature) は `python`・`uniffi`・`serial`・`dsl` で、既定ではどれも無効です。
+
+`dsl` 機能を有効にすると、`dsl::from_dsl_str` が [contingency-dsl](https://github.com/OperantKit/contingency-dsl) の文字列からスケジュールを組み立てます。文字列を読むのは [contingency-dsl-rs](https://github.com/OperantKit/contingency-dsl-rs) で、時間の単位は秒です。構文木をスケジュールの spec に変えるのは `dsl::to_spec` です。`Conc` の成分のオペランダムは `c0`・`c1`・… になります。シードは `@algorithm` の行で決めます。
+
+```toml
+[dependencies]
+contingency = { git = "https://github.com/OperantKit/contingency-rs", features = ["dsl"] }
+```
+
+```rust,ignore
+use contingency::dsl::from_dsl_str;
+
+let schedule = from_dsl_str("@algorithm(\"fleshler-hoffman\", n=12, seed=42)\nConc(VI 30-s, VI 60-s, COD=2-s)")?;
+```
 
 2 つのエンジンが共有する振る舞い (時間の許容差 1e-9、各スケジュールがいつ時間を数え始めるか、COD が強化をどう止めるか、など) は [Python と Rust の対応表](docs/ja/correspondence.md) の 5 節にあります。スケジュールのインタフェースは [protocol.md](docs/ja/protocol.md) に書いてあります。
 
 ## 制限
 
 - crates.io に登録されておらず、API は変わることがあります。
-- contingency-dsl の式を読むパーサはありません。文字で書いたスケジュールを動かすには contingency-py で組み立てるか、ここで `ScheduleBuilder` を使って組み立てます。
+- `dsl` 機能は Rust から呼ぶときだけ使えます。C・Python・WebAssembly・Swift/Kotlin のバインディングは DSL の文字列を受け取りません。`std` が要ります。`dsl::from_dsl_str` が受け取るのは 1 つのスケジュール (`let` と宣言を含む) で、フェーズの列は受け取りません。エンジンが動かせないもの (たとえば成分のあいだのブラックアウト) はエラーになります。
 - `contingency-hil` は `stimulus` メッセージを捨て、ホストから送られた `reinforcer` メッセージも無視します。
 - `contingency-hil` がスケジュールを進めるのは `response` メッセージが届いたときだけです。時間が経ったことを伝えるメッセージが無いので、時間で強化するスケジュール (FT・VT・RT など) が反応と反応のあいだに出すはずの強化子は送られません。
 - jsPsych プラグインが扱えるのは FR・VI・CRF・EXT だけです。

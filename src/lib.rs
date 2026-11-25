@@ -22,6 +22,8 @@ extern crate alloc;
 
 pub mod builder;
 pub mod constants;
+#[cfg(feature = "dsl")]
+pub mod dsl;
 pub mod errors;
 pub mod helpers;
 #[cfg(feature = "std")]

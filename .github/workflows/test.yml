@@ -63,6 +63,11 @@ jobs:
       - name: cargo test
         run: cargo test
 
+      # The `dsl` feature pulls the parser (contingency-dsl-rs) and replays
+      # conformance/dsl/ of contingency-py.
+      - name: cargo test (dsl feature)
+        run: cargo test --features dsl
+
   actionlint:
     name: actionlint
     runs-on: ubuntu-latest

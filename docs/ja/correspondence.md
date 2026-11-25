@@ -13,11 +13,11 @@
 fixture が仕様で、seed 付きの確率的スケジュールを含む全スケジュールに
 対する bit 等価性のオラクルとなる (§4)。
 
-DSL のパースは意図的に **Python 専用**である。Rust ランタイムは
-`ScheduleBuilder` で直接構築されたスケジュールを受け付ける。
-Rust 側に DSL bridge は存在しない。DSL ソースから Rust ランタイムを
-駆動したい場合は、`contingency-py` でパースしてから FFI 境界を
-跨いでスケジュールを転送する。
+Rust ランタイムは、`ScheduleBuilder` か schedule spec で組んだ
+スケジュールを受け付け、`dsl` 機能を有効にすると contingency-dsl の
+文字列も受け付ける (§2.3)。DSL を読むパーサは `contingency-dsl-py` と
+`contingency-dsl-rs` の 2 つで、この crate が後者を使うのは `dsl` 機能を
+有効にしたときだけである。
 
 ## 0. Wave 別追加項目 (時系列)
 
@@ -40,7 +40,7 @@ Rust 側に DSL bridge は存在しない。DSL ソースから Rust ランタ�
 | `src/contingency/errors.py` | `src/errors.rs` | Python の 4 クラスを Rust の 3 variant `ContingencyError` (`Config` / `State` / `Hardware`) に集約。`NotConnectedError` は `Hardware(..)` メッセージ variant に内包 (Gap G7 参照)。 |
 | `src/contingency/interfaces.py` | `src/schedule.rs` | `Schedule` `Protocol` → `trait Schedule`。Rust では `ArmableSchedule` super-trait を追加。 |
 | `src/contingency/builder.py` | `src/builder.rs` | `ScheduleBuilder` は Rust ネイティブのファサード (27 ファクトリメソッド)。 |
-| `src/contingency/bridge/__init__.py` | *(Rust 対応なし — DSL パースは Python 専用)* | |
+| `src/contingency/bridge/__init__.py` | `src/dsl.rs` (`feature = "dsl"`。spec の組み立ては `src/spec.rs`) | |
 | `src/contingency/helpers/__init__.py` | `src/helpers/mod.rs` | |
 | `src/contingency/helpers/fleshler_hoffman.py` | `src/helpers/fleshler_hoffman.rs` | 公開 API は同じ 3 つで、seed 付きの出力も同じ (`PyRandom` の shuffle・`fsum` による剰余補正・偶数丸め)。 |
 | *(CPython `random.Random`)* | `src/helpers/py_random.rs` | `PyRandom`：Python の seed の与え方と標本化メソッドを持つ MT19937 の移植 (§4 参照)。 |
@@ -79,7 +79,7 @@ Rust 側に DSL bridge は存在しない。DSL ソースから Rust ランタ�
 
 すべての Python schedule モジュールに対応する Rust モジュールが存在。
 Rust 専用ファイルは binding glue または共通ユーティリティ。
-`bridge/` (DSL パース) は Rust 移植では意図的に存在しない。
+`bridge/` (DSL の構文木 → スケジュール) に対応するのは `src/dsl.rs`。
 
 ## 2. 公開 API surface マッピング
 
@@ -104,7 +104,8 @@ Rust 専用ファイルは binding glue または共通ユーティリティ。
 | `VirtualApparatus` | `hw::VirtualApparatus` |
 | `SerialApparatus` (`__all__` 非掲載) | `hw::serial_backend::SerialApparatus` (`feature = "serial"`) |
 | `HilBridgeApparatus` | N/A — Rust はアパレイタス側を提供 (`bin/hil.rs`)；§6 参照 |
-| `from_dsl` | N/A — DSL パースは Python 専用 (Gap G2 参照)。 |
+| `from_dsl` (構文木) | `dsl::from_dsl_str` (文字列) (`feature = "dsl"`。§2.3) |
+| `to_spec` | `dsl::to_spec` (`feature = "dsl"`。§2.3) |
 
 ### 2.2 `contingency.schedules`
 
@@ -127,18 +128,22 @@ Rust 専用ファイルは binding glue または共通ユーティリティ。
 
 ### 2.3 DSL ブリッジ
 
-DSL のパースは Python 側 (`contingency.bridge.from_dsl`) にのみ
-存在する。Rust ランタイムには意図的に DSL パーサを置かない。
-Rust ランタイムを DSL ソースから駆動したい場合の推奨経路：
+`dsl` 機能を有効にすると、`dsl::from_dsl_str` が `contingency-dsl-rs` で
+文字列を読み、`let` を展開し、構文木を schedule spec に変え
+(`dsl::to_spec`)、`spec::from_spec` で組み立てる。変換は、
+`contingency-py` の `conformance/dsl/` にある「プログラムと spec の組」で
+両側とも検査する (`tests/dsl_conformance.rs`)。
 
-1. `contingency-py` で DSL をパース・解決して `Schedule` インスタンスを得る。
-2. 続けて、いずれか：
-   - Python 側でスケジュールを実行し、性能クリティカルな部分のみ
-     PyO3 経由で Rust に委譲する、または
-   - 解決済み構造をコード生成時に `ScheduleBuilder` の呼び出し列に
-     書き出して Rust に取り込む。
+Python で `contingency_dsl.analyze()` の後に `to_spec` を呼ぶ場合との違い：
 
-`bridge::` 名前空間に Rust 関数は公開されておらず、追加予定もない。
+- `let` は展開するが、`analyze()` の残りの処理はしない。冒頭の
+  `COD` / `FRCO` と `@algorithm` は残り、入れ子の `Conc` は平坦化しない。
+  `analyze()` は前者を落とし、後者を平坦化する。
+- `PUNISH(名前)=S` は、その名前が指す成分 (`c0`・`c1`・…) に書く。
+  Python は名前をそのまま書く。
+- DSL が禁じる値 (`FI 0s`、`Chain` の `COD` など) は Rust のパーサが弾く
+  ので、DSL のエラーになる。Python の `parse` は受理し、`analyze()` が報告する。
+- Rust のパーサは、どの拡張も定義していないアノテーションを受理する。
 
 ### 2.4 `contingency.builder`
 
@@ -346,7 +351,7 @@ Gap G3 (Python `HilBridgeApparatus` のホスト側ヘルパが Rust 不在) は
 | ID | 内容 | Severity |
 |---|---|---|
 | G1 | `ScheduleBuilder` ファサード。**Closed** — `src/builder.rs` に Rust ネイティブの 27 ファクトリメソッドを実装し Python と対応。 | Resolved |
-| G2 | DSL ブリッジ。**By design** — DSL のパースは Python 専用のまま。Rust ランタイムは `ScheduleBuilder` で駆動し、DSL コンシューマは `contingency-py` 経由で利用する。 | `BY_DESIGN` |
+| G2 | DSL ブリッジ。**Closed** — `dsl::from_dsl_str` と `dsl::to_spec` (`feature = "dsl"`)。§2.3 参照。 | Resolved |
 | G3 | HAL レイヤ。**Closed** — `Apparatus` トレイト + `VirtualApparatus` + `SerialApparatus` 完備。Python の `HilBridgeApparatus` ホスト側ヘルパは意図的に未提供 (§6 参照)。 | Resolved |
 | G4 | 非 Python バインディング (UniFFI / WASM / cbindgen)。**Closed** — 3 つともライブシンボルと E2E テストあり (§7)。 | Resolved |
 | G5 | 確率的 conformance fixture。**解消** — `PyRandom` が CPython の `random.Random` を移植し、seed 付き fixture を strict に再生する。 | Resolved |
@@ -358,8 +363,8 @@ Gap G3 (Python `HilBridgeApparatus` のホスト側ヘルパが Rust 不在) は
 **BUG severity: 0 件。** §5 の不変条件はいずれも違反なし。31 family
 すべてに Rust ランタイム実装あり。
 
-判定：**PASS** — `BY_DESIGN` が 2 件残る (G2 DSL を Python 専用、
-G7 エラー variant のフラット化)。`ScheduleBuilder`
+判定：**PASS** — `BY_DESIGN` が 1 件残る (G7 エラー variant の
+フラット化)。`ScheduleBuilder`
 駆動のワークフローについて機能的 gap はない。
 
 ## 9. 検証コマンド

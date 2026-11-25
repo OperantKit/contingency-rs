@@ -13,11 +13,11 @@ run on it. The conformance fixtures under `contingency-py/conformance/`
 are the specification and the bit-equivalence oracle for every
 schedule, seeded stochastic ones included (§4).
 
-DSL parsing is intentionally **Python-only**. The Rust runtime
-accepts schedules constructed directly via `ScheduleBuilder`. There
-is no Rust-side DSL bridge; consumers wishing to drive the Rust
-runtime from a DSL source should parse with `contingency-py` and
-transfer the resulting schedule across the FFI boundary.
+The Rust runtime takes schedules built with `ScheduleBuilder` or from a
+schedule spec, and, with the `dsl` feature, from contingency-dsl text
+(§2.3). The DSL is read by two parsers, `contingency-dsl-py` and
+`contingency-dsl-rs`; this crate uses the second only when the `dsl`
+feature is on.
 
 ## 0. Wave-by-wave additions (timeline)
 
@@ -40,7 +40,7 @@ chronological; full provenance lives in `git log`.
 | `src/contingency/errors.py` | `src/errors.rs` | Four Python classes collapsed to three `ContingencyError` variants (`Config` / `State` / `Hardware`). `NotConnectedError` is carried as a `Hardware(..)` message variant; see Gap G7. |
 | `src/contingency/interfaces.py` | `src/schedule.rs` | `Schedule` `Protocol` → `trait Schedule`. Rust adds `ArmableSchedule` super-trait. |
 | `src/contingency/builder.py` | `src/builder.rs` | `ScheduleBuilder` is a native Rust facade (27 factory methods). |
-| `src/contingency/bridge/__init__.py` | *(no Rust counterpart — DSL parsing is Python-only)* | |
+| `src/contingency/bridge/__init__.py` | `src/dsl.rs` (`feature = "dsl"`; the spec is built with `src/spec.rs`) | |
 | `src/contingency/helpers/__init__.py` | `src/helpers/mod.rs` | |
 | `src/contingency/helpers/fleshler_hoffman.py` | `src/helpers/fleshler_hoffman.rs` | Same three public entry points and the same seeded output (`PyRandom` shuffle, `fsum` remnant, round-half-to-even). |
 | *(CPython `random.Random`)* | `src/helpers/py_random.rs` | `PyRandom`: MT19937 port with Python's seeding and sampling methods (see §4). |
@@ -78,8 +78,8 @@ chronological; full provenance lives in `git log`.
 | *(no Python counterpart)* | `src/uniffi_api.rs` + `src/bin/uniffi_bindgen.rs` | UniFFI Kotlin/Swift scaffolding. |
 
 Every Python schedule module now has a Rust counterpart. Rust-only
-files are binding glue or shared utilities. The `bridge/` module
-(DSL parsing) is intentionally absent from the Rust port.
+files are binding glue or shared utilities. The `bridge/` package
+(DSL syntax tree to schedule) corresponds to `src/dsl.rs`.
 
 ## 2. Public API surface mapping
 
@@ -104,7 +104,8 @@ files are binding glue or shared utilities. The `bridge/` module
 | `VirtualApparatus` | `hw::VirtualApparatus` |
 | `SerialApparatus` (not in `__all__`) | `hw::serial_backend::SerialApparatus` (`feature = "serial"`) |
 | `HilBridgeApparatus` | N/A — Rust provides the apparatus side (`bin/hil.rs`); see §6 |
-| `from_dsl` | N/A — DSL parsing is Python-only (see Gap G2). |
+| `from_dsl` (a syntax tree) | `dsl::from_dsl_str` (text) (`feature = "dsl"`; §2.3) |
+| `to_spec` | `dsl::to_spec` (`feature = "dsl"`; §2.3) |
 
 ### 2.2 `contingency.schedules`
 
@@ -127,20 +128,25 @@ files are binding glue or shared utilities. The `bridge/` module
 
 ### 2.3 DSL bridge
 
-DSL parsing is implemented in Python only (`contingency.bridge.from_dsl`).
-The Rust runtime intentionally has no DSL parser. To drive the Rust
-runtime from a DSL source, the recommended path is:
+With the `dsl` feature, `dsl::from_dsl_str` parses the text with
+`contingency-dsl-rs`, expands `let` bindings, translates the syntax tree
+to a schedule spec (`dsl::to_spec`) and builds it with `spec::from_spec`.
+The pairs of program and spec in `conformance/dsl/` of `contingency-py`
+pin the translation on both sides (`tests/dsl_conformance.rs`).
 
-1. Parse and resolve the DSL with `contingency-py` to obtain a
-   `Schedule` instance.
-2. Either:
-   - run the schedule from Python and call into Rust components only
-     for performance-critical kernels via PyO3, or
-   - port the resolved structure to a `ScheduleBuilder` call sequence
-     in Rust at code-generation time.
+Differences from calling `contingency_dsl.analyze()` and then `to_spec`
+in Python:
 
-There is no Rust function exposed under `bridge::` and none is
-planned.
+- `let` bindings are expanded without the rest of `analyze()`. The
+  program-level `COD` / `FRCO` and `@algorithm` are kept, and nested
+  `Conc` is not flattened; `analyze()` drops the former and flattens the
+  latter.
+- `PUNISH(name)=S` is written for the component that `name` refers to
+  (`c0`, `c1`, ...); Python writes the name.
+- Values the DSL forbids (`FI 0s`, `COD` on `Chain`, ...) are rejected by
+  the Rust parser, so they are DSL errors here; Python's `parse` accepts
+  them and `analyze()` reports them.
+- The Rust parser accepts an annotation that no extension defines.
 
 ### 2.4 `contingency.builder`
 
@@ -348,7 +354,7 @@ that exercise the cross-language boundary.
 | ID | Description | Severity |
 |---|---|---|
 | G1 | `ScheduleBuilder` facade. **Closed** — native Rust `ScheduleBuilder` in `src/builder.rs` exposes 27 factory methods mirroring the Python list. | Resolved |
-| G2 | DSL bridge. **By design** — DSL parsing remains Python-only. The Rust runtime is driven via `ScheduleBuilder`; DSL consumers go through `contingency-py`. | `BY_DESIGN` |
+| G2 | DSL bridge. **Closed** — `dsl::from_dsl_str` and `dsl::to_spec` (`feature = "dsl"`); §2.3. | Resolved |
 | G3 | HAL layer. **Closed** — `Apparatus` trait + `VirtualApparatus` + `SerialApparatus` present. Python `HilBridgeApparatus` host-side helper is intentionally absent; see §6. | Resolved |
 | G4 | Non-Python bindings (UniFFI / WASM / cbindgen). **Closed** — all three have live symbols and E2E tests (§7). | Resolved |
 | G5 | Stochastic conformance fixtures. **Closed** — `PyRandom` ports CPython's `random.Random`, and the seeded fixtures replay strictly. | Resolved |
@@ -360,8 +366,8 @@ that exercise the cross-language boundary.
 **BUG-severity items: 0.** No invariant from §5 is violated. All 31
 schedule families have runtime support in Rust.
 
-Verdict: **PASS** — two `BY_DESIGN` items remain (G2 DSL parsing
-Python-only, G7 error-variant flattening). Zero
+Verdict: **PASS** — one `BY_DESIGN` item remains (G7
+error-variant flattening). Zero
 functional gaps for `ScheduleBuilder`-driven workflows.
 
 ## 9. Verification commands
