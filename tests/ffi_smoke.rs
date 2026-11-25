@@ -307,6 +307,8 @@ fn from_dsl_reports_rejected_text() {
         "Conc(FR, VI)",
         "FR 0",
         "Mult(FR 1, FR 2, BO=5-s)",
+        // The parser panics on this one.
+        "Compound(cs_list=[tone, light], mode=",
         &deep,
     ] {
         opk_clear_last_error();

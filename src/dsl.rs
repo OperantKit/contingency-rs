@@ -64,7 +64,9 @@ use contingency_dsl::ast::{
     SpecialKind, Timeout, TimeoutWrapped, TrialBased, TrialParam,
 };
 use contingency_dsl::enums::{Combinator, Distribution, Domain};
-use contingency_dsl::{expand_bindings, expr_to_json, parse, tokenize, Token, TokenType};
+use contingency_dsl::{
+    expand_bindings, expr_to_json, parse, tokenize, DslError, SourceSpan, Token, TokenType,
+};
 use serde_json::{Map, Value};
 
 use crate::schedules::LAG_MAX;
@@ -110,8 +112,9 @@ type Result<T> = std::result::Result<T, BridgeError>;
 /// end the host process with a stack overflow.
 pub const MAX_DEPTH: usize = 32;
 
-/// The largest number of simple schedules [`from_dsl_str`] builds from one
-/// program, with `let` names replaced and `Repeat` written out.
+/// The largest number of schedules [`from_dsl_str`] builds from one program,
+/// simple ones, wrappers and compounds alike, with `let` names replaced and
+/// `Repeat` written out.
 pub const MAX_SCHEDULES: u64 = 100_000;
 
 /// Build a schedule from contingency-dsl text, with times in seconds.
@@ -128,7 +131,10 @@ pub fn from_dsl_str(source: &str) -> Result<Box<dyn Schedule>> {
     if let Ok(tokens) = tokenize(source) {
         check_nesting(&tokens)?;
     }
-    let program = parse(source)?;
+    // The parser panics on some incomplete text; in a C host the panic would
+    // end the process.
+    let program = std::panic::catch_unwind(|| parse(source))
+        .unwrap_or_else(|_| Err(DslError::parse("the parser failed", SourceSpan::new(1, 1))))?;
     check_source(&tokenize(source)?)?;
     check_extent(&program)?;
     let spec = to_spec(&expand_bindings(program), 1.0)?;
@@ -184,7 +190,10 @@ fn check_nesting(tokens: &[Token]) -> Result<()> {
 }
 
 fn too_deep() -> BridgeError {
-    config(format!("the program nests deeper than {MAX_DEPTH} levels"))
+    config(format!(
+        "the program nests deeper than {MAX_DEPTH} levels \
+         (n components of Alt or Conj count as n - 1)"
+    ))
 }
 
 /// How large a schedule is once `let` names are replaced.
@@ -238,7 +247,7 @@ fn extent(expr: &ScheduleExpr, lets: &BTreeMap<&str, Extent>) -> Result<Extent> 
     }
     let extent = Extent {
         depth: depth + 1,
-        schedules: schedules.max(1),
+        schedules: schedules.saturating_add(1),
     };
     if extent.depth > MAX_DEPTH {
         return Err(too_deep());

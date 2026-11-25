@@ -566,6 +566,12 @@ fn a_program_nested_too_deep_is_rejected() {
 }
 
 #[test]
+fn a_parser_panic_is_an_error() {
+    let result = from_dsl_str("Compound(cs_list=[tone, light], mode=").map(|_| ());
+    assert!(result.is_err(), "{result:?}");
+}
+
+#[test]
 fn a_program_with_too_many_schedules_is_rejected() {
     // Each name stands for twice as many schedules as the one before.
     let doubling = |n: usize| {
@@ -575,21 +581,27 @@ fn a_program_with_too_many_schedules_is_rejected() {
         format!("let a0 = FR 1\n{lets}a{n}")
     };
     for source in [
-        format!("Repeat({MAX_SCHEDULES}, FR 1)"),
+        // The Repeat itself is one more.
+        format!("Repeat({}, FR 1)", MAX_SCHEDULES - 1),
         "Repeat(300, Repeat(300, FR 1))".to_string(),
         doubling(10),
-        // A name that is not used is not counted.
-        format!("let a = Repeat({MAX_SCHEDULES}, FR 1)\nFR 5"),
+        // A name that is not used does not add to the schedule.
+        format!(
+            "let a = Repeat({}, FR 1)\nConc(FR 5, FR 6)",
+            MAX_SCHEDULES - 1
+        ),
     ] {
         assert!(from_dsl_str(&source).is_ok(), "{source}");
     }
     for source in [
-        format!("Repeat({}, FR 1)", MAX_SCHEDULES + 1),
+        format!("Repeat({MAX_SCHEDULES}, FR 1)"),
+        // Wrappers count.
+        format!("Repeat({}, FR 1 ResponseCost(amount=1))", MAX_SCHEDULES / 2),
         "Repeat(1000000000000000000000000, FR 1)".to_string(),
         "Repeat(1000, Repeat(1000, FR 1))".to_string(),
         "Conc(FR 1, FR 1, PUNISH(changeover)=Repeat(1000000, FR 1))".to_string(),
         doubling(30),
-        format!("let a = Repeat({MAX_SCHEDULES}, FR 1)\nTand(a, FR 1)"),
+        format!("let a = Repeat({}, FR 1)\nTand(a, FR 1)", MAX_SCHEDULES - 2),
     ] {
         let result = from_dsl_str(&source).map(|_| ());
         let Err(BridgeError::Config(error)) = result else {

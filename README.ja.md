@@ -97,7 +97,7 @@ let schedule = from_dsl_str("@algorithm(\"fleshler-hoffman\", n=12, seed=42)\nCo
 ## 制限
 
 - crates.io に登録されておらず、API は変わることがあります。
-- `dsl` 機能には `std` が要ります。`dsl::from_dsl_str` が受け取るのは 1 つのスケジュール (`let` と宣言を含む) で、フェーズの列は受け取りません。エンジンが動かせないもの (たとえば成分のあいだのブラックアウト) と、`PUNISH` の中で包みを重ねた書き方 (たとえば `(FR5 ResponseCost(amount=2)) ResponseCost(amount=3)`) はエラーになります。文字列が呼び出し元のプロセスを落とさないように、32 段 (`dsl::MAX_DEPTH`。`Alt`・`Conj` は成分 *n* 個を *n* - 1 段と数えます) より深い入れ子と、`let` と `Repeat` を書き下すとスケジュールが 100,000 個 (`dsl::MAX_SCHEDULES`) を超えるプログラムもエラーになります。受け付ける最も深いプログラムに要るスタックは、最適化なしの build で約 1.5 MB、release の build で 128 KB 未満です。
+- `dsl` 機能には `std` が要ります。`dsl::from_dsl_str` が受け取るのは 1 つのスケジュール (`let` と宣言を含む) で、フェーズの列は受け取りません。エンジンが動かせないもの (たとえば成分のあいだのブラックアウト) と、`PUNISH` の中で包みを重ねた書き方 (たとえば `(FR5 ResponseCost(amount=2)) ResponseCost(amount=3)`) はエラーになります。32 段 (`dsl::MAX_DEPTH`。`Alt`・`Conj` は成分 *n* 個を *n* - 1 段と数えます) より深い入れ子と、`let` と `Repeat` を書き下すとスケジュールが包みも含めて 100,000 個 (`dsl::MAX_SCHEDULES`) を超えるプログラムもエラーになります。受け付ける最も深いプログラムに要るスタックは、最適化なしの build で約 1.5 MB、release の build で約 130 KB です。`Pctl` の `window` と `@algorithm` の `n` には上限が無く、とても大きな数を書くとメモリが尽きて呼び出し元のプロセスが落ちます。信頼できない相手の文字列は渡さないでください。
 - `contingency-hil` は `stimulus` メッセージを捨て、ホストから送られた `reinforcer` メッセージも無視します。
 - `contingency-hil` がスケジュールを進めるのは `response` メッセージが届いたときだけです。時間が経ったことを伝えるメッセージが無いので、時間で強化するスケジュール (FT・VT・RT など) が反応と反応のあいだに出すはずの強化子は送られません。
 - jsPsych プラグインが扱えるのは FR・VI・CRF・EXT だけです。
