@@ -1,6 +1,6 @@
 # Alternative — どちらか先に発火する二項複合
 
-:gb: [English version](../../en/algorithms/alternative.md)
+> :gb: [English version](../../en/algorithms/alternative.md)
 
 ## 参考文献
 
@@ -11,12 +11,12 @@ Appleton-Century-Crofts.
 
 2 つのコンポーネント・スケジュールから成る二項複合。各ステップで
 同じ `(now, event)` が **両方** のコンポーネントに転送される。
-いずれかが強化済み outcome を返したら、両コンポーネントがリセット
-され、強化済み outcome が `meta["alternative_winner"] ∈ {"first",
+いずれかが強化済み outcome を返したら、両コンポーネントが次の周期に
+入り、強化済み outcome が `meta["alternative_winner"] ∈ {"first",
 "second"}` とともに表面化される。
 
 両方が同じステップで強化することになった場合、**first が勝つ**。
-いずれにせよ両方がリセットされる。
+いずれにせよ両方が次の周期に入る。
 
 ## 状態変数
 
@@ -35,19 +35,32 @@ fn step(now, event):
     second_outcome = second.step(now, event)
 
     if first_outcome.reinforced:
-        first.reset()
-        second.reset()
+        first.restart(now, first_outcome.reinforced)
+        second.restart(now, second_outcome.reinforced)
         return Outcome::reinforced_with_meta(
             first_outcome.reinforcer,
             {"alternative_winner": "first"})
     if second_outcome.reinforced:
-        first.reset()
-        second.reset()
+        first.restart(now, first_outcome.reinforced)
+        second.restart(now, second_outcome.reinforced)
         return Outcome::reinforced_with_meta(
             second_outcome.reinforcer,
             {"alternative_winner": "second"})
     return Outcome::unreinforced()
 ```
+
+## 強化の後
+
+`restart(now, reinforced)` は、コンポーネントの次の周期を強化の時点から
+始める:
+
+- FI・VI・RI (limited hold の有無を問わない): どちらのコンポーネントが
+  強化子を出したかに関わらず、次の間隔を `now` から計る ("measured from
+  the preceding reinforcement", Ferster & Skinner, 1957, 第 2 章)。VI と
+  RI は系列の次の間隔を取る。コンポーネント自身が強化したときは、その
+  step で済んでいる。
+- 入れ子の `Alternative` と `Conjunctive`: その成分に同じことをする。
+- ほかのスケジュール: `reset()`。
 
 ## Reset セマンティクス
 
@@ -60,8 +73,7 @@ fn step(now, event):
 - どちら (もし勝つなら) が勝つかに関わらず、両方のコンポーネントが
   各呼び出しでステップされる — これは反応ベースと時間ベースのコン
   ポーネントが正しく競争できるようにするために必須。
-- 勝ち後、コンポーネントはリセットされクロックが再スタートする —
-  次のサイクルは新鮮に始まる。
+- 勝ち後、両方のコンポーネントは強化の時点から次の周期に入る。
 
 ## 決定性
 

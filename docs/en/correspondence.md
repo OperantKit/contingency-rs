@@ -199,7 +199,7 @@ methods in the corresponding `test_*.py` file. The conformance corpus
 | Chained | `Chained` | ↑ | `Chained` | ↑ |
 | Tandem | `Tandem` | ↑ | `Tandem` | ↑ |
 | Concurrent | `Concurrent` | `test_concurrent.py` (62) | `Concurrent` | `schedules/concurrent.rs` (45) |
-| Alternative | `Alternative` | `test_alternative.py` (22) | `Alternative` | `schedules/alternative.rs` (14) |
+| Alternative | `Alternative` | `test_alternative.py` (22) | `Alternative` | `schedules/alternative.rs` (27) |
 | ProgressiveRatio | `ProgressiveRatio` + 3 step-fn factories | `test_progressive.py` (52) | same | `schedules/progressive.rs` (33) |
 | Timeout | `Timeout` | `test_timeout.py` (15) | `Timeout` | `schedules/timeout.rs` (6) |
 | ResponseCost | `ResponseCost` | `test_response_cost.py` (18) | `ResponseCost` | `schedules/response_cost.rs` (8) |
@@ -207,7 +207,7 @@ methods in the corresponding `test_*.py` file. The conformance corpus
 | InterlockingSchedule | `InterlockingSchedule` | *(none; covered via integration)* | `InterlockingSchedule` | `schedules/interlocking.rs` (8) |
 | SecondOrder | `SecondOrder` | *(none)* | `SecondOrder` | `schedules/second_order.rs` (4) |
 | Percentile | `Percentile` | `test_percentile.py` (33) | `Percentile` | `schedules/percentile.rs` (11) |
-| Conjunctive | `Conjunctive` | `test_conjunctive.py` (19) | `Conjunctive` | `schedules/conjunctive.rs` (13) |
+| Conjunctive | `Conjunctive` | `test_conjunctive.py` (19) | `Conjunctive` | `schedules/conjunctive.rs` (15) |
 | Mixed | `Mixed` | `test_mixed.py` (22) | `Mixed` | `schedules/mixed.rs` (18) |
 | Overlay | `Overlay` | `test_overlay.py` (16) | `Overlay` | `schedules/overlay.rs` (14) |
 | Interpolate | `Interpolate` | `test_interpolate.py` (19) | `Interpolate` | `schedules/interpolate.rs` (16) |
@@ -292,7 +292,7 @@ plus an additional Timeout invariant introduced by Wave 1.
 | G3b | `Concurrent` component-form `punish`: per-operandum punishment schedule stepped after reinforcement decision; does not share COD state with the main components. | `concurrent.rs:172`. |
 | G3c | `Concurrent` holds a reinforcer set up inside the COD until the first response on that operandum after it (Herrnstein, 1961). FR/VR/RR/FI/VI/RI hold it inside the component (Python: `deepcopy` probe; Rust: `Schedule::probe_response` on a `clone`); any other component's reinforcer is queued by the compound. | `concurrent.rs`, `schedule.rs`. |
 | G4 | `Chained` / `Tandem` do not step inactive components. | `sequence.rs`. |
-| G5 | `Alternative` forwards `(now, event)` to both components; resets both on a win. | `alternative.rs`. |
+| G5 | `Alternative` forwards `(now, event)` to both components; on a win both start their next cycle: FI / VI / RI time the next interval from the reinforcer, other components are reset. | `alternative.rs`. |
 | G6 | `DRO` momentary evaluates boundary BEFORE recording event; resetting pre-empts reinforcement on event step. | `differential.rs`. |
 | G7 | `DRH`'s window is not emptied on reinforcement. | `differential.rs`. |
 | G8 | `ProgressiveRatio`'s `step_fn` is lazy; invalid returns surface on first consultation. | `progressive.rs`. |

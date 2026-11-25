@@ -34,6 +34,7 @@ Rust mirrors (navigation pointers for this crate):
 pub trait Schedule {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome>;
     fn reset(&mut self);
+    fn restart(&mut self, now: f64, reinforced: bool) { self.reset() }
 }
 ```
 
@@ -100,6 +101,14 @@ Returns the schedule to the state it had immediately after construction.
 
 `reset()` does **not** change the configured parameters (ratio, mean,
 step function, component list, COD value, etc.).
+
+### `restart(now, reinforced)` (Rust)
+
+What `Alternative` and `Conjunctive` call on their components after
+delivering a reinforcer at `now`. FI, VI, RI and LimitedHold time their
+next interval from `now` (unless `reinforced` says they did so themselves
+on that step), and a nested `Alternative` or `Conjunctive` passes the
+call on to its components. Every other schedule is reset.
 
 ## Value objects
 

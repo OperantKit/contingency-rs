@@ -40,6 +40,24 @@ pub trait Schedule: Send {
     /// Return the schedule to its post-construction state.
     fn reset(&mut self);
 
+    /// Start the next cycle at `now`, where an enclosing compound has
+    /// just delivered a reinforcer.
+    ///
+    /// Called by [`crate::schedules::Alternative`] and
+    /// [`crate::schedules::Conjunctive`] on their components, after
+    /// stepping them at `now`. `reinforced` is whether this schedule
+    /// itself reinforced on that step, in which case an interval
+    /// schedule has already set its next interval from `now`.
+    ///
+    /// The default is [`Schedule::reset`]. FI, VI, RI and
+    /// [`crate::schedules::LimitedHold`] time their next interval from
+    /// `now` instead, because `reset` would put its start back at time
+    /// 0 while the clock goes on. Alternative and Conjunctive pass the
+    /// call on to their components.
+    fn restart(&mut self, _now: f64, _reinforced: bool) {
+        self.reset();
+    }
+
     /// Report whether a response `event` at `now` would reinforce,
     /// without changing this schedule's state.
     ///
@@ -111,6 +129,10 @@ impl<T: Schedule + ?Sized> Schedule for Box<T> {
 
     fn reset(&mut self) {
         (**self).reset()
+    }
+
+    fn restart(&mut self, now: f64, reinforced: bool) {
+        (**self).restart(now, reinforced)
     }
 
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {

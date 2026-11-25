@@ -17,7 +17,11 @@
 //! Each `step` forwards `(now, event)` to both components so each
 //! maintains its own internal state. A conjunctive reinforcement is
 //! emitted only when both components would reinforce on the same
-//! step. In that case both are reset.
+//! step. In that case both start their next cycle
+//! ([`Schedule::restart`]): interval components (FI, VI, RI, with or
+//! without a limited hold) time their next interval from the
+//! reinforcer, and every other component returns to its
+//! post-construction state.
 //!
 //! # References
 //!
@@ -36,7 +40,8 @@ use crate::Result;
 ///
 /// Both components are stepped on every call with the same
 /// `(now, event)`. Reinforcement is delivered only when both
-/// components would reinforce on the same step; both are then reset.
+/// components would reinforce on the same step; both then start their
+/// next cycle.
 ///
 /// # References
 ///
@@ -72,8 +77,8 @@ impl Schedule for Conjunctive {
         let second_outcome = self.second.step(now, event)?;
 
         if first_outcome.reinforced && second_outcome.reinforced {
-            self.first.reset();
-            self.second.reset();
+            self.first.restart(now, true);
+            self.second.restart(now, true);
             let mut out = Outcome {
                 reinforced: true,
                 reinforcer: Some(Reinforcer::at(now)),
@@ -91,13 +96,21 @@ impl Schedule for Conjunctive {
         self.second.reset();
         self.last_now = None;
     }
+
+    fn restart(&mut self, now: f64, reinforced: bool) {
+        // A reinforcer of its own has already restarted the components.
+        if !reinforced {
+            self.first.restart(now, false);
+            self.second.restart(now, false);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::errors::ContingencyError;
-    use crate::schedules::{FI, FR, FT};
+    use crate::schedules::{FI, FR, FT, RI, VI};
 
     fn respond(s: &mut Conjunctive, now: f64) -> Outcome {
         let ev = ResponseEvent::new(now);
@@ -231,6 +244,45 @@ mod tests {
         respond(&mut conj, 2.0);
         let out = respond(&mut conj, 3.0);
         assert!(out.reinforced);
+    }
+
+    // --- Interval components are timed from the reinforcer --------------
+
+    #[test]
+    fn fi_is_timed_from_the_reinforcer() {
+        let mut conj = Conjunctive::new(
+            Box::new(FR::new(1).unwrap()),
+            Box::new(FI::new(2.0).unwrap()),
+        )
+        .unwrap();
+        assert!(respond(&mut conj, 2.0).reinforced);
+        for t in [2.25, 2.5, 2.75] {
+            assert!(!respond(&mut conj, t).reinforced, "reinforced at {t}");
+        }
+        assert!(respond(&mut conj, 4.0).reinforced);
+    }
+
+    #[test]
+    fn interval_with_fr1_is_the_interval_schedule_itself() {
+        // Conj(S, CRF) is S: the series of VI and RI goes on, with one
+        // draw per reinforcer.
+        let cases: [fn() -> Box<dyn Schedule>; 3] = [
+            || Box::new(FI::new(2.0).unwrap()),
+            || Box::new(VI::new(2.0, 5, Some(3)).unwrap()),
+            || Box::new(RI::new(2.0, Some(3)).unwrap()),
+        ];
+        for make in cases {
+            let mut alone = make();
+            let mut conj = Conjunctive::new(Box::new(FR::new(1).unwrap()), make()).unwrap();
+            let mut swapped = Conjunctive::new(make(), Box::new(FR::new(1).unwrap())).unwrap();
+            for i in 1..=400 {
+                let t = i as f64 * 0.25;
+                let ev = ResponseEvent::new(t);
+                let want = alone.step(t, Some(&ev)).unwrap().reinforced;
+                assert_eq!(respond(&mut conj, t).reinforced, want, "at {t}");
+                assert_eq!(respond(&mut swapped, t).reinforced, want, "at {t}");
+            }
+        }
     }
 
     // --- State errors -------------------------------------------------

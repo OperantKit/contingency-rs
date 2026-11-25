@@ -4,7 +4,7 @@
 //! concurrently on a single operandum. Both components run in parallel;
 //! reinforcement is delivered as soon as **either** component's
 //! criterion is met. When a reinforcer is delivered, **both**
-//! components are reset so that the next cycle starts cleanly.
+//! components start their next cycle from it.
 //!
 //! The canonical example combines a response-based schedule with a
 //! time-based schedule, e.g. `Alternative::new(Box::new(FR::new(10)?),
@@ -34,14 +34,21 @@
 //!
 //! If both components would reinforce on the same step — a rare but
 //! possible situation — the first component wins deterministically. The
-//! second component is still reset along with the first.
+//! second component still starts its next cycle along with the first.
 //!
-//! # Reset semantics
+//! # After a reinforcer
 //!
-//! After a win, [`Schedule::reset`] is invoked on **both** components so
-//! that each returns to its post-construction state. An external
-//! [`Schedule::reset`] call clears the same state plus the Alternative's
-//! own monotonic-time bookkeeping.
+//! After a win, [`Schedule::restart`] is invoked on **both** components.
+//! Interval components (FI, VI, RI, with or without a limited hold) time
+//! their next interval from the reinforcer, whichever component
+//! delivered it: a fixed interval is "measured from the preceding
+//! reinforcement" (Ferster & Skinner, 1957, chapter 2). VI and RI take
+//! the next interval of their series. Every other component returns to
+//! its post-construction state.
+//!
+//! An external [`Schedule::reset`] call returns both components to their
+//! post-construction state and clears the Alternative's own
+//! monotonic-time bookkeeping.
 //!
 //! # References
 //!
@@ -60,10 +67,10 @@ use crate::Result;
 ///
 /// Both components are stepped on every call with the same `now` and
 /// `event`. If either returns a reinforced [`Outcome`], both components
-/// are reset and the reinforced outcome is propagated with
-/// `meta["alternative_winner"]` set to `"first"` or `"second"`.
-/// If both would reinforce simultaneously, the first component wins;
-/// both are still reset.
+/// start their next cycle ([`Schedule::restart`]) and the reinforced
+/// outcome is propagated with `meta["alternative_winner"]` set to
+/// `"first"` or `"second"`. If both would reinforce simultaneously, the
+/// first component wins; both still start their next cycle.
 ///
 /// # References
 ///
@@ -100,8 +107,8 @@ impl Schedule for Alternative {
         let second_outcome = self.second.step(now, event)?;
 
         if first_outcome.reinforced {
-            self.first.reset();
-            self.second.reset();
+            self.first.restart(now, first_outcome.reinforced);
+            self.second.restart(now, second_outcome.reinforced);
             let mut out = Outcome {
                 reinforced: true,
                 reinforcer: first_outcome.reinforcer,
@@ -114,8 +121,8 @@ impl Schedule for Alternative {
             return Ok(out);
         }
         if second_outcome.reinforced {
-            self.first.reset();
-            self.second.reset();
+            self.first.restart(now, first_outcome.reinforced);
+            self.second.restart(now, second_outcome.reinforced);
             let mut out = Outcome {
                 reinforced: true,
                 reinforcer: second_outcome.reinforcer,
@@ -135,13 +142,21 @@ impl Schedule for Alternative {
         self.second.reset();
         self.last_now = None;
     }
+
+    fn restart(&mut self, now: f64, reinforced: bool) {
+        // A reinforcer of its own has already restarted the components.
+        if !reinforced {
+            self.first.restart(now, false);
+            self.second.restart(now, false);
+        }
+    }
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::errors::ContingencyError;
-    use crate::schedules::{FR, FT};
+    use crate::schedules::{Conjunctive, LimitedHold, FI, FR, FT, RI, VI};
 
     fn respond(s: &mut Alternative, now: f64) -> Outcome {
         let ev = ResponseEvent::new(now);
@@ -411,6 +426,259 @@ mod tests {
         assert!(o.reinforced);
         // Inner alternative wins → outer reports "first".
         assert_eq!(winner(&o), Some("first"));
+    }
+
+    // --- Interval components are timed from the reinforcer --------------
+
+    #[test]
+    fn fi_is_timed_from_the_reinforcer_it_delivered() {
+        // Alt(FR 5, FI 2): FI wins at 2.0, so the next interval ends at
+        // 4.0 and responses before that count toward FR 5 only.
+        let mut alt = Alternative::new(
+            Box::new(FR::new(5).unwrap()),
+            Box::new(FI::new(2.0).unwrap()),
+        );
+        let o = respond(&mut alt, 2.0);
+        assert_eq!(winner(&o), Some("second"));
+        for t in [2.25, 2.5, 2.75] {
+            assert!(!respond(&mut alt, t).reinforced, "reinforced at {t}");
+        }
+        let o = respond(&mut alt, 4.0);
+        assert_eq!(winner(&o), Some("second"));
+    }
+
+    #[test]
+    fn fi_is_timed_from_the_reinforcer_the_other_component_delivered() {
+        // Alt(FR 3, FI 2): FR wins at 1.5, so the interval that started
+        // at 0 is dropped and a new one runs from 1.5 to 3.5.
+        let mut alt = Alternative::new(
+            Box::new(FR::new(3).unwrap()),
+            Box::new(FI::new(2.0).unwrap()),
+        );
+        respond(&mut alt, 0.5);
+        respond(&mut alt, 1.0);
+        let o = respond(&mut alt, 1.5);
+        assert_eq!(winner(&o), Some("first"));
+        assert!(!respond(&mut alt, 3.0).reinforced);
+        let o = respond(&mut alt, 3.5);
+        assert_eq!(winner(&o), Some("second"));
+    }
+
+    #[test]
+    fn fi_is_timed_from_a_reinforcer_both_components_satisfied() {
+        // Alt(FR 2, FI 2) at 2.0: both criteria are met and FR wins.
+        let mut alt = Alternative::new(
+            Box::new(FR::new(2).unwrap()),
+            Box::new(FI::new(2.0).unwrap()),
+        );
+        respond(&mut alt, 1.0);
+        let o = respond(&mut alt, 2.0);
+        assert_eq!(winner(&o), Some("first"));
+        assert!(!respond(&mut alt, 2.5).reinforced);
+        // FR 2 completes at 3.0, before FI 2 (due at 4.0).
+        assert_eq!(winner(&respond(&mut alt, 3.0)), Some("first"));
+        assert_eq!(winner(&respond(&mut alt, 5.0)), Some("second"));
+    }
+
+    #[test]
+    fn vi_and_ri_draw_the_next_interval_once_per_reinforcer() {
+        // With FR out of reach, Alt(FR 1000, X) must be X itself: the
+        // series goes on, with one draw per reinforcer.
+        let cases: [fn() -> Box<dyn Schedule>; 3] = [
+            || Box::new(FI::new(2.0).unwrap()),
+            || Box::new(VI::new(2.0, 5, Some(3)).unwrap()),
+            || Box::new(RI::new(2.0, Some(3)).unwrap()),
+        ];
+        for make in cases {
+            let mut alone = make();
+            let mut alt = Alternative::new(Box::new(FR::new(1000).unwrap()), make());
+            let mut swapped = Alternative::new(make(), Box::new(FR::new(1000).unwrap()));
+            for i in 1..=400 {
+                let t = i as f64 * 0.25;
+                let ev = ResponseEvent::new(t);
+                let want = alone.step(t, Some(&ev)).unwrap().reinforced;
+                assert_eq!(respond(&mut alt, t).reinforced, want, "at {t}");
+                assert_eq!(respond(&mut swapped, t).reinforced, want, "at {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn vi_and_ri_are_rearmed_when_the_other_component_delivers() {
+        // Same draw and same start as a withdrawn opportunity.
+        use crate::schedule::ArmableSchedule;
+        let mut vi = VI::new(2.0, 5, Some(3)).unwrap();
+        let mut expected = VI::new(2.0, 5, Some(3)).unwrap();
+        vi.step(0.5, None).unwrap();
+        vi.restart(0.5, false);
+        expected.withdraw_and_rearm(0.5);
+        assert_eq!(vi.arm_time(), expected.arm_time());
+
+        let mut ri = RI::new(2.0, Some(3)).unwrap();
+        let mut expected = RI::new(2.0, Some(3)).unwrap();
+        ri.step(0.5, None).unwrap();
+        ri.restart(0.5, false);
+        expected.withdraw_and_rearm(0.5);
+        assert_eq!(ri.arm_time(), expected.arm_time());
+    }
+
+    #[test]
+    fn limited_hold_component_is_timed_from_the_reinforcer() {
+        let held = LimitedHold::new(FI::new(2.0).unwrap(), 10.0).unwrap();
+        let mut alt = Alternative::new(Box::new(FR::new(5).unwrap()), Box::new(held));
+        assert!(respond(&mut alt, 2.0).reinforced);
+        assert!(!respond(&mut alt, 2.25).reinforced);
+        assert!(respond(&mut alt, 4.0).reinforced);
+    }
+
+    #[test]
+    fn nested_components_are_timed_from_the_reinforcer() {
+        // FR 2 wins at 2.5, so the FI 4 inside the other component runs
+        // from 2.5 to 6.5.
+        let inner = Alternative::new(
+            Box::new(FR::new(50).unwrap()),
+            Box::new(FI::new(4.0).unwrap()),
+        );
+        let mut alt = Alternative::new(Box::new(FR::new(2).unwrap()), Box::new(inner));
+        respond(&mut alt, 1.0);
+        assert_eq!(winner(&respond(&mut alt, 2.5)), Some("first"));
+        assert!(!respond(&mut alt, 6.0).reinforced);
+
+        // Conj(FR 1, FI 4) wins at 4.0 (next due 8.0), then FR 3 wins at
+        // 7.0 (next due 11.0).
+        let inner = Conjunctive::new(
+            Box::new(FR::new(1).unwrap()),
+            Box::new(FI::new(4.0).unwrap()),
+        )
+        .unwrap();
+        let mut alt = Alternative::new(Box::new(FR::new(3).unwrap()), Box::new(inner));
+        assert_eq!(winner(&respond(&mut alt, 4.0)), Some("second"));
+        assert!(!respond(&mut alt, 5.0).reinforced);
+        assert!(!respond(&mut alt, 6.0).reinforced);
+        assert_eq!(winner(&respond(&mut alt, 7.0)), Some("first"));
+        assert!(!respond(&mut alt, 8.0).reinforced);
+        assert!(!respond(&mut alt, 10.5).reinforced);
+    }
+
+    #[test]
+    fn interval_component_in_first_place_loses_to_the_ratio() {
+        // FR 2 wins at 1.0 as the second component: FI 2 then ends at 3.0.
+        let mut alt = Alternative::new(
+            Box::new(FI::new(2.0).unwrap()),
+            Box::new(FR::new(2).unwrap()),
+        );
+        respond(&mut alt, 0.5);
+        assert_eq!(winner(&respond(&mut alt, 1.0)), Some("second"));
+        assert!(!respond(&mut alt, 2.5).reinforced);
+        assert_eq!(winner(&respond(&mut alt, 3.0)), Some("first"));
+
+        // The VI series goes on by one interval there: 1.0 + the second.
+        let mut alt = Alternative::new(
+            Box::new(VI::new(40.0, 5, Some(3)).unwrap()),
+            Box::new(FR::new(2).unwrap()),
+        );
+        let mut vi = VI::new(40.0, 5, Some(3)).unwrap();
+        vi.restart(1.0, false);
+        respond(&mut alt, 0.5);
+        assert_eq!(winner(&respond(&mut alt, 1.0)), Some("second"));
+        let due = crate::schedule::ArmableSchedule::arm_time(&vi);
+        assert!(!alt.step(due + 0.001, None).unwrap().reinforced);
+        assert_eq!(winner(&respond(&mut alt, due + 0.001)), Some("first"));
+    }
+
+    #[test]
+    fn simultaneous_satisfaction_draws_one_interval() {
+        // VI 4.0 is due and FR 2 completes on the same response.
+        let mut alt = Alternative::new(
+            Box::new(FR::new(2).unwrap()),
+            Box::new(VI::new(4.0, 5, Some(3)).unwrap()),
+        );
+        let mut vi = VI::new(4.0, 5, Some(3)).unwrap();
+        respond(&mut alt, 0.01);
+        assert_eq!(winner(&respond(&mut alt, 30.0)), Some("first"));
+        vi.restart(30.0, false);
+        let due = crate::schedule::ArmableSchedule::arm_time(&vi);
+        assert_eq!(winner(&respond(&mut alt, due)), Some("second"));
+    }
+
+    #[test]
+    fn limited_hold_takes_one_interval_per_reinforcer() {
+        let make = || -> Box<dyn Schedule> {
+            Box::new(LimitedHold::new(VI::new(2.0, 5, Some(3)).unwrap(), 0.6).unwrap())
+        };
+        let mut alone = make();
+        let mut alt = Alternative::new(Box::new(FR::new(1000).unwrap()), make());
+        for i in 1..=400 {
+            let t = i as f64 * 0.25;
+            let ev = ResponseEvent::new(t);
+            let want = alone.step(t, Some(&ev)).unwrap().reinforced;
+            assert_eq!(respond(&mut alt, t).reinforced, want, "at {t}");
+        }
+
+        // FR 3 wins at 1.5: the held FI 2 is due at 3.5.
+        let held = LimitedHold::new(FI::new(2.0).unwrap(), 1.0).unwrap();
+        let mut alt = Alternative::new(Box::new(FR::new(3).unwrap()), Box::new(held));
+        respond(&mut alt, 0.5);
+        respond(&mut alt, 1.0);
+        assert_eq!(winner(&respond(&mut alt, 1.5)), Some("first"));
+        assert!(!respond(&mut alt, 3.0).reinforced);
+        assert_eq!(winner(&respond(&mut alt, 3.5)), Some("second"));
+    }
+
+    #[test]
+    fn a_nested_winner_is_not_restarted_twice() {
+        let vi = || VI::new(2.0, 5, Some(3)).unwrap();
+        let big = || FR::new(1000).unwrap();
+        let nested: [Box<dyn Schedule>; 4] = [
+            Box::new(Alternative::new(Box::new(big()), Box::new(vi()))),
+            Box::new(Alternative::new(Box::new(vi()), Box::new(big()))),
+            Box::new(Conjunctive::new(Box::new(FR::new(1).unwrap()), Box::new(vi())).unwrap()),
+            Box::new(Conjunctive::new(Box::new(vi()), Box::new(FR::new(1).unwrap())).unwrap()),
+        ];
+        for inner in nested {
+            let mut alone = vi();
+            let mut alt = Alternative::new(Box::new(big()), inner);
+            for i in 1..=400 {
+                let t = i as f64 * 0.25;
+                let ev = ResponseEvent::new(t);
+                let want = alone.step(t, Some(&ev)).unwrap().reinforced;
+                assert_eq!(respond(&mut alt, t).reinforced, want, "at {t}");
+            }
+        }
+    }
+
+    #[test]
+    fn a_nested_loser_restarts_both_of_its_components() {
+        // FR 2 wins at 2.5: whichever place the FI 4 has inside the other
+        // component, it is due at 6.5.
+        let fi = || Box::new(FI::new(4.0).unwrap());
+        let big = || Box::new(FR::new(1000).unwrap());
+        let fr1 = || Box::new(FR::new(1).unwrap());
+        let nested: [Box<dyn Schedule>; 4] = [
+            Box::new(Alternative::new(fi(), big())),
+            Box::new(Alternative::new(big(), fi())),
+            Box::new(Conjunctive::new(fi(), fr1()).unwrap()),
+            Box::new(Conjunctive::new(fr1(), fi()).unwrap()),
+        ];
+        for inner in nested {
+            let mut alt = Alternative::new(inner, Box::new(FR::new(2).unwrap()));
+            respond(&mut alt, 1.0);
+            assert_eq!(winner(&respond(&mut alt, 2.5)), Some("second"));
+            assert!(!respond(&mut alt, 6.0).reinforced);
+            assert_eq!(winner(&respond(&mut alt, 6.5)), Some("first"));
+        }
+    }
+
+    #[test]
+    fn external_reset_still_returns_to_time_zero() {
+        let mut alt = Alternative::new(
+            Box::new(FR::new(5).unwrap()),
+            Box::new(FI::new(2.0).unwrap()),
+        );
+        assert!(respond(&mut alt, 2.0).reinforced);
+        alt.reset();
+        assert!(!respond(&mut alt, 1.0).reinforced);
+        assert!(respond(&mut alt, 2.0).reinforced);
     }
 
     // --- State errors --------------------------------------------------

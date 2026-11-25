@@ -130,6 +130,12 @@ impl Schedule for FI {
         self.arm_time = self.interval;
         self.last_now = None;
     }
+
+    fn restart(&mut self, now: f64, reinforced: bool) {
+        if !reinforced {
+            self.withdraw_and_rearm(now);
+        }
+    }
 }
 
 impl ArmableSchedule for FI {
@@ -251,6 +257,12 @@ impl Schedule for VI {
         self.arm_time = self.sequence[0];
         self.last_now = None;
     }
+
+    fn restart(&mut self, now: f64, reinforced: bool) {
+        if !reinforced {
+            self.withdraw_and_rearm(now);
+        }
+    }
 }
 
 impl ArmableSchedule for VI {
@@ -341,6 +353,12 @@ impl Schedule for RI {
         self.current_rng = self.initial_rng.clone();
         self.arm_time = draw_exp(&mut self.current_rng, self.mean_interval);
         self.last_now = None;
+    }
+
+    fn restart(&mut self, now: f64, reinforced: bool) {
+        if !reinforced {
+            self.withdraw_and_rearm(now);
+        }
     }
 }
 
@@ -437,6 +455,12 @@ impl<S: ArmableSchedule> Schedule for LimitedHold<S> {
     fn reset(&mut self) {
         self.inner.reset();
         self.last_now = None;
+    }
+
+    fn restart(&mut self, now: f64, reinforced: bool) {
+        if !reinforced {
+            self.inner.withdraw_and_rearm(now);
+        }
     }
 }
 

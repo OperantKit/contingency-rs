@@ -34,6 +34,7 @@ Rust 側のミラー (本 crate の navigation ポインタ)：
 pub trait Schedule {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome>;
     fn reset(&mut self);
+    fn restart(&mut self, now: f64, reinforced: bool) { self.reset() }
 }
 ```
 
@@ -102,6 +103,14 @@ class Schedule(Protocol):
 
 `reset()` は構成済みパラメータ (比率、平均、ステップ関数、コンポ
 ーネントリスト、COD 値など) を **変更しない**。
+
+### `restart(now, reinforced)` (Rust)
+
+`Alternative` と `Conjunctive` が、`now` に強化子を出した後に成分へ呼ぶ。
+FI・VI・RI・LimitedHold は次の間隔を `now` から計る (`reinforced` が、その
+step で自分が強化して計り直し済みであることを示すときを除く)。入れ子の
+`Alternative` と `Conjunctive` は自分の成分へ渡す。ほかのスケジュールは
+reset される。
 
 ## 値オブジェクト
 

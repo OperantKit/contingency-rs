@@ -35,6 +35,7 @@
 
 - `Concurrent`: a response on an operandum without a component is rejected before its clock moves. It was rejected after, so a later step at an earlier time than the rejected response failed as non-monotonic.
 - `Concurrent`: with FRCO and three or more operanda, the run of consecutive responses is counted on one new operandum; a response on another new operandum starts the run over. Responses on any operandum other than the last confirmed one were counted together, so a switch could be confirmed by the first response on an operandum.
+- `Alternative`, `Conjunctive`: after a reinforcer, FI, VI and RI components (with or without `LimitedHold`, and inside a nested `Alternative` or `Conjunctive`) time their next interval from it, whichever component delivered it; VI and RI take the next interval of their series. An interval schedule inside any other component (for example `Multiple`, `Concurrent`, `Timeout` or `Overlay`) is still reset to time 0. The direct components were reset to time 0 while the clock went on, so once the session had run longer than the interval every following response was reinforced. `Schedule::restart(now, reinforced)`, with a default that calls `reset()`, is the hook the two compounds use; `reset()` itself is unchanged.
 
 ### Removed
 
