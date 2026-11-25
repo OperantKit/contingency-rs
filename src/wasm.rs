@@ -159,6 +159,18 @@ impl JsSchedule {
     }
 }
 
+#[cfg(feature = "dsl")]
+#[wasm_bindgen(js_class = "Schedule")]
+impl JsSchedule {
+    /// Build a schedule from contingency-dsl text, with times in seconds
+    /// (see `contingency::dsl::from_dsl_str`). Throws on text it rejects.
+    #[wasm_bindgen(js_name = "fromDsl")]
+    pub fn from_dsl(source: &str) -> Result<JsSchedule, JsValue> {
+        let inner = crate::dsl::from_dsl_str(source).map_err(|e| err_to_js(e.into()))?;
+        Ok(Self::from_box(inner))
+    }
+}
+
 #[wasm_bindgen(js_class = "Schedule")]
 impl JsSchedule {
     // ------------------------------------------------------------------

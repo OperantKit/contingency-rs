@@ -223,6 +223,25 @@ impl UniffiSchedule {
 }
 
 // ---------------------------------------------------------------------------
+// DSL entry point
+// ---------------------------------------------------------------------------
+
+#[cfg(feature = "dsl")]
+#[uniffi::export]
+impl UniffiSchedule {
+    /// Build a schedule from contingency-dsl text, with times in seconds
+    /// (see [`crate::dsl::from_dsl_str`]). Rejected text is reported as a
+    /// `Config` error.
+    #[uniffi::constructor]
+    pub fn from_dsl(source: String) -> Result<Arc<Self>, UniffiContingencyError> {
+        let inner = crate::dsl::from_dsl_str(&source).map_err(ContingencyError::from)?;
+        Ok(Arc::new(Self {
+            inner: Mutex::new(inner),
+        }))
+    }
+}
+
+// ---------------------------------------------------------------------------
 // Simple schedule factories
 // ---------------------------------------------------------------------------
 

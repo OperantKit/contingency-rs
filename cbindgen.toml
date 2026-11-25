@@ -11,8 +11,13 @@ sys_includes = ["stdint.h", "stdbool.h", "stddef.h"]
 
 [export]
 # The C-library functions declared in `src/c_runtime.rs` are imports, not
-# part of the C API.
-exclude = ["Schedule", "ArmableSchedule", "Outcome", "Reinforcer", "ResponseEvent", "ContingencyError", "malloc", "memalign", "free", "abort"]
+# part of the C API, and the limits of the DSL text are Rust constants.
+exclude = ["Schedule", "ArmableSchedule", "Outcome", "Reinforcer", "ResponseEvent", "ContingencyError", "MAX_DEPTH", "MAX_SCHEDULES", "malloc", "memalign", "free", "abort"]
 
 [parse]
 parse_deps = false
+
+[defines]
+# Functions of the `dsl` feature are declared only when the including file
+# (or the compiler command line) defines this macro.
+"feature = dsl" = "CONTINGENCY_DSL"

@@ -65,7 +65,7 @@ fn main() -> contingency::Result<()> {
 | ハードウェア抽象化層 (`hw`) | 装置のインタフェースと、仮想の装置、シリアルポート接続 (`serial` 機能) |
 | HIL ブリッジ | `contingency-hil` バイナリ。改行区切りの JSON で反応を受け取り、スケジュールを動かして強化子を送り返す TCP サーバです。スケジュールは JSON の spec で渡し、`spec::from_spec` で組み立てるので、この表のスケジュールはどれも動かせます (`contingency-hil --help`) |
 | シリアルの HIL 実行 | `contingency-hil-serial` バイナリ (`serial` 機能)。シリアル接続で機器に CRF を回し、機器が測った遅れの記録を受け取る、ホスト側の時間計測用の道具です (`contingency-hil-serial --help`) |
-| バインディング | C (`include/contingency.h`、cbindgen で生成)、Python (`python` 機能、モジュール名 `contingency_core`。`maturin develop` で今の仮想環境に入ります)、WebAssembly (`wasm32` ターゲット)、Swift/Kotlin (`uniffi` 機能)。どのバインディングも、スケジュールの spec を受け取って `spec::from_spec` で組み立てる口を持つので (`opk_from_spec`・`contingency_core.from_spec` (dict か JSON の文字列)・`Schedule.fromSpec`・`UniffiSchedule.fromSpec`)、この表のスケジュールはどれもそこから組めます。Python の `Outcome`・`Reinforcer`・`ResponseEvent` は contingency-py と同じ引数と既定値で作れます。`tests/python/` に pytest のテストと `contingency-conformance run` 用のアダプタがあります |
+| バインディング | C (`include/contingency.h`、cbindgen で生成)、Python (`python` 機能、モジュール名 `contingency_core`。`maturin develop` で今の仮想環境に入ります)、WebAssembly (`wasm32` ターゲット)、Swift/Kotlin (`uniffi` 機能)。どのバインディングも、スケジュールの spec を受け取って `spec::from_spec` で組み立てる口を持つので (`opk_from_spec`・`contingency_core.from_spec` (dict か JSON の文字列)・`Schedule.fromSpec`・`UniffiSchedule.fromSpec`)、この表のスケジュールはどれもそこから組めます。`dsl` 機能を有効にすると contingency-dsl の文字列も受け取ります (下を参照)。Python の `Outcome`・`Reinforcer`・`ResponseEvent` は contingency-py と同じ引数と既定値で作れます。`tests/python/` に pytest のテストと `contingency-conformance run` 用のアダプタがあります |
 | jsPsych プラグイン | [`jspsych/`](jspsych/README.ja.md): ブラウザで 1 試行のあいだ FR・VI・CRF・EXT を動かします |
 
 Cargo の機能 (feature) は `python`・`uniffi`・`serial`・`dsl` で、既定ではどれも無効です。
@@ -83,12 +83,21 @@ use contingency::dsl::from_dsl_str;
 let schedule = from_dsl_str("@algorithm(\"fleshler-hoffman\", n=12, seed=42)\nConc(VI 30-s, VI 60-s, COD=2-s)")?;
 ```
 
+`dsl` 機能を有効にして build すると、各バインディングも同じ文字列を受け取ります。
+
+| 呼ぶ側 | 呼び方 | 受け付けない文字列のとき |
+|---|---|---|
+| C | `opk_from_dsl("FR 5")`。`contingency.h` を読む前に `CONTINGENCY_DSL` を define します | NULL を返し、文面は `opk_last_error_message` で読めます |
+| Python | `contingency_core.from_dsl("FR 5")` か `Schedule.from_dsl`。`maturin develop --features python,dsl` で build します | `ValueError` |
+| WebAssembly | `Schedule.fromDsl("FR 5")`。`wasm-pack build --target web -- --features dsl` で build します | `Error` を投げます |
+| Swift/Kotlin | `UniffiSchedule.fromDsl`。`--features uniffi,dsl` で build します | `Config` のエラー |
+
 2 つのエンジンが共有する振る舞い (時間の許容差 1e-9、各スケジュールがいつ時間を数え始めるか、COD が強化をどう止めるか、など) は [Python と Rust の対応表](docs/ja/correspondence.md) の 5 節にあります。スケジュールのインタフェースは [protocol.md](docs/ja/protocol.md) に書いてあります。
 
 ## 制限
 
 - crates.io に登録されておらず、API は変わることがあります。
-- `dsl` 機能は Rust から呼ぶときだけ使えます。C・Python・WebAssembly・Swift/Kotlin のバインディングは DSL の文字列を受け取りません。`std` が要ります。`dsl::from_dsl_str` が受け取るのは 1 つのスケジュール (`let` と宣言を含む) で、フェーズの列は受け取りません。エンジンが動かせないもの (たとえば成分のあいだのブラックアウト) と、`PUNISH` の中で包みを重ねた書き方 (たとえば `(FR5 ResponseCost(amount=2)) ResponseCost(amount=3)`) はエラーになります。数百段の入れ子ではスタックがあふれます。
+- `dsl` 機能には `std` が要ります。`dsl::from_dsl_str` が受け取るのは 1 つのスケジュール (`let` と宣言を含む) で、フェーズの列は受け取りません。エンジンが動かせないもの (たとえば成分のあいだのブラックアウト) と、`PUNISH` の中で包みを重ねた書き方 (たとえば `(FR5 ResponseCost(amount=2)) ResponseCost(amount=3)`) はエラーになります。文字列が呼び出し元のプロセスを落とさないように、32 段 (`dsl::MAX_DEPTH`。`Alt`・`Conj` は成分 *n* 個を *n* - 1 段と数えます) より深い入れ子と、`let` と `Repeat` を書き下すとスケジュールが 100,000 個 (`dsl::MAX_SCHEDULES`) を超えるプログラムもエラーになります。受け付ける最も深いプログラムに要るスタックは、最適化なしの build で約 1.5 MB、release の build で 128 KB 未満です。
 - `contingency-hil` は `stimulus` メッセージを捨て、ホストから送られた `reinforcer` メッセージも無視します。
 - `contingency-hil` がスケジュールを進めるのは `response` メッセージが届いたときだけです。時間が経ったことを伝えるメッセージが無いので、時間で強化するスケジュール (FT・VT・RT など) が反応と反応のあいだに出すはずの強化子は送られません。
 - jsPsych プラグインが扱えるのは FR・VI・CRF・EXT だけです。

@@ -684,6 +684,37 @@ pub unsafe extern "C" fn opk_from_spec(spec_json: *const c_char) -> *mut OpkSche
     }
 }
 
+/// Build a schedule from contingency-dsl text, with times in seconds
+/// (see [`crate::dsl::from_dsl_str`]).
+///
+/// Declared when `CONTINGENCY_DSL` is defined; the library must have been
+/// built with the `dsl` feature.
+///
+/// Returns an owned handle, or NULL on failure (NULL pointer, invalid
+/// UTF-8, or text [`crate::dsl::from_dsl_str`] rejects); retrieve the
+/// error via [`opk_last_error_message`].
+///
+/// # Safety
+///
+/// `source` must be NULL or a NUL-terminated UTF-8 string valid for the
+/// duration of the call. It is only borrowed.
+#[cfg(feature = "dsl")]
+#[no_mangle]
+pub unsafe extern "C" fn opk_from_dsl(source: *const c_char) -> *mut OpkSchedule {
+    // SAFETY: caller contract propagated.
+    let text = match unsafe { cstr_to_string(source) } {
+        Ok(t) => t,
+        Err(e) => {
+            set_last_error(format!("opk_from_dsl: {e}"));
+            return std::ptr::null_mut();
+        }
+    };
+    match handle_error(crate::dsl::from_dsl_str(&text).map_err(Into::into)) {
+        Some(inner) => box_schedule_dyn(inner),
+        None => std::ptr::null_mut(),
+    }
+}
+
 // -----------------------------------------------------------------------
 // Compound: Alternative
 // -----------------------------------------------------------------------

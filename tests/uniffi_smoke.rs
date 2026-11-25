@@ -240,6 +240,59 @@ fn from_spec_builds_concurrent_vi_vi() {
     assert!(s.step(100.003, Some(response(100.003, "middle"))).is_err());
 }
 
+#[cfg(feature = "dsl")]
+#[test]
+fn from_dsl_builds_fr() {
+    let s = UniffiSchedule::from_dsl("FR 5".into()).unwrap();
+    let fired: Vec<bool> = [1.0, 2.0, 3.0, 4.0, 5.0]
+        .iter()
+        .map(|&t| s.step(t, Some(response(t, "main"))).unwrap().reinforced)
+        .collect();
+    assert_eq!(fired, vec![false, false, false, false, true]);
+}
+
+#[cfg(feature = "dsl")]
+#[test]
+fn from_dsl_builds_concurrent_vi_vi_with_cod() {
+    let s = UniffiSchedule::from_dsl("Conc(VI 30-s, VI 60-s, COD=2-s)".into()).unwrap();
+    // Both intervals have long elapsed, so only the COD decides.
+    for (t, operandum, reinforced) in [
+        (10_000.0, "c0", true),
+        (10_000.5, "c1", false),
+        (10_003.0, "c1", true),
+    ] {
+        let outcome = s.step(t, Some(response(t, operandum))).unwrap();
+        assert_eq!(outcome.reinforced, reinforced, "{operandum} at {t}");
+    }
+    assert!(s
+        .step(10_004.0, Some(response(10_004.0, "middle")))
+        .is_err());
+}
+
+#[cfg(feature = "dsl")]
+#[test]
+fn from_dsl_reports_rejected_text_as_config() {
+    let deep = format!("{}FR 1{}", "(".repeat(5_000), ")".repeat(5_000));
+    for bad in [
+        "",
+        "Conc(FR, VI)",
+        "FR 0",
+        "Mult(FR 1, FR 2, BO=5-s)",
+        &deep,
+    ] {
+        match UniffiSchedule::from_dsl(bad.into()) {
+            Ok(_) => panic!("{bad:?} should be rejected"),
+            Err(e) => assert!(
+                matches!(
+                    e,
+                    contingency::uniffi_api::UniffiContingencyError::Config(_)
+                ),
+                "{bad:?} should be a Config error, got {e:?}"
+            ),
+        }
+    }
+}
+
 #[test]
 fn from_spec_rejects_bad_json_and_bad_spec() {
     for bad in [

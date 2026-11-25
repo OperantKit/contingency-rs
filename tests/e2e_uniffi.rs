@@ -135,13 +135,18 @@ fn uniffi_bindgen_emits_swift_and_kotlin() {
     // Ensure the cdylib + bindgen are built with the uniffi feature
     // so that the dylib carries the metadata symbols that
     // `uniffi-bindgen generate --library` needs to parse.
+    let features = if cfg!(feature = "dsl") {
+        "uniffi,dsl"
+    } else {
+        "uniffi"
+    };
     let build = Command::new(env!("CARGO"))
         .args([
             "build",
             "-p",
             "contingency",
             "--features",
-            "uniffi",
+            features,
             "--lib",
             "--bin",
             "uniffi-bindgen",
@@ -276,6 +281,14 @@ fn uniffi_bindgen_emits_swift_and_kotlin() {
         kotlin_has_from_spec,
         "no emitted .kt file declares `fromSpec`; files: {kotlin_files:?}"
     );
+
+    // `UniffiSchedule.fromDsl(source)` is there with the `dsl` feature only.
+    let kotlin_has_from_dsl = kotlin_files.iter().any(|f| {
+        std::fs::read_to_string(f)
+            .map(|s| s.contains("fun `fromDsl`(`source`: kotlin.String)"))
+            .unwrap_or(false)
+    });
+    assert_eq!(kotlin_has_from_dsl, cfg!(feature = "dsl"));
 
     // Cleanup on success.
     let _ = std::fs::remove_dir_all(&swift_out);

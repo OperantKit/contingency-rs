@@ -316,6 +316,26 @@ OpkSchedule *opk_pr_richardson_roberts(void);
  */
 OpkSchedule *opk_from_spec(const char *spec_json);
 
+#if defined(CONTINGENCY_DSL)
+/**
+ * Build a schedule from contingency-dsl text, with times in seconds
+ * (see [`crate::dsl::from_dsl_str`]).
+ *
+ * Declared when `CONTINGENCY_DSL` is defined; the library must have been
+ * built with the `dsl` feature.
+ *
+ * Returns an owned handle, or NULL on failure (NULL pointer, invalid
+ * UTF-8, or text [`crate::dsl::from_dsl_str`] rejects); retrieve the
+ * error via [`opk_last_error_message`].
+ *
+ * # Safety
+ *
+ * `source` must be NULL or a NUL-terminated UTF-8 string valid for the
+ * duration of the call. It is only borrowed.
+ */
+OpkSchedule *opk_from_dsl(const char *source);
+#endif
+
 /**
  * Construct Alternative(first, second). Takes ownership of both
  * handles — caller MUST NOT free them separately. Handles remain

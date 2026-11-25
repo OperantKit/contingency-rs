@@ -150,8 +150,28 @@ pub fn from_spec(spec: &Value) -> Result<Box<dyn Schedule>> {
     };
     let p = Params { ty, map: params };
 
+    // Each type that holds other schedules is built in a function of its own,
+    // so the stack frame of a nested schedule is only as large as its own type.
+    match ty {
+        "Timeout" | "ResponseCost" => build_wrapper(&p),
+        "Concurrent" => build_concurrent(&p),
+        "Alternative" | "Conjunctive" | "Interpolate" | "Overlay" | "SecondOrder" => build_pair(&p),
+        "Multiple" | "Mixed" | "Chained" | "Tandem" => build_list(&p),
+        "MatchingToSample" => build_matching_to_sample(&p),
+        "GoNoGo" => build_go_no_go(&p),
+        _ => build_leaf(&p),
+    }
+}
+
+// -----------------------------------------------------------------------------
+// One function per group of types
+// -----------------------------------------------------------------------------
+
+/// A type that holds no other schedule (a `LimitedHold` holds an atomic one).
+#[inline(never)]
+fn build_leaf(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
+    let ty = p.ty;
     let schedule: Box<dyn Schedule> = match ty {
-        // --- atomic -----------------------------------------------------
         "FR" => Box::new(FR::new(p.req_u64("n")?)?),
         "CRF" => Box::new(crf()),
         "EXT" => Box::new(EXT::new()),
@@ -161,9 +181,9 @@ pub fn from_spec(spec: &Value) -> Result<Box<dyn Schedule>> {
             p.opt_u64("seed")?,
         )?),
         "RR" => Box::new(RR::new(p.req_f64("probability")?, p.opt_u64("seed")?)?),
-        "FI" => Box::new(build_fi(&p)?),
-        "VI" => Box::new(build_vi(&p)?),
-        "RI" => Box::new(build_ri(&p)?),
+        "FI" => Box::new(build_fi(p)?),
+        "VI" => Box::new(build_vi(p)?),
+        "RI" => Box::new(build_ri(p)?),
         "FT" => Box::new(FT::new(p.req_f64("interval")?)?),
         "VT" => Box::new(VT::new(
             p.req_f64("mean_interval")?,
@@ -171,22 +191,7 @@ pub fn from_spec(spec: &Value) -> Result<Box<dyn Schedule>> {
             p.opt_u64("seed")?,
         )?),
         "RT" => Box::new(RT::new(p.req_f64("mean_interval")?, p.opt_u64("seed")?)?),
-
-        // --- wrappers ---------------------------------------------------
         "LimitedHold" => build_limited_hold(p.req_spec_value("inner")?, p.req_f64("hold")?)?,
-        "Timeout" => Box::new(Timeout::new(
-            p.req_schedule("inner")?,
-            p.req_f64("duration")?,
-            p.opt_bool("reset_on_response")?.unwrap_or(false),
-        )?),
-        "ResponseCost" => Box::new(ResponseCost::new(
-            p.req_schedule("inner")?,
-            p.req_f64("amount")?,
-            p.opt_str("unit")?.unwrap_or("token").to_string(),
-            p.opt_f64("initial_balance")?,
-        )?),
-
-        // --- differential -----------------------------------------------
         "DRO" => {
             let mode = match p.opt_str("dro_type")?.unwrap_or("resetting") {
                 "resetting" => DroMode::Resetting,
@@ -219,13 +224,89 @@ pub fn from_spec(spec: &Value) -> Result<Box<dyn Schedule>> {
                 direction,
             )?)
         }
-
         "Lag" => Box::new(Lag::new(
             p.req_usize("n")?,
             p.opt_usize("length")?.unwrap_or(1),
         )?),
+        "ProgressiveRatio" => {
+            let step_fn = match p.req_str("step")? {
+                "arithmetic" => arithmetic(
+                    p.opt_u32("start")?.unwrap_or(1),
+                    p.opt_u32("step_size")?.unwrap_or(1),
+                )?,
+                "geometric" => geometric(
+                    p.opt_u32("start")?.unwrap_or(1),
+                    p.opt_f64("ratio")?.unwrap_or(2.0),
+                )?,
+                "richardson_roberts" => richardson_roberts(),
+                other => return Err(p.bad_value("step", other)),
+            };
+            Box::new(ProgressiveRatio::new(step_fn))
+        }
+        "InterlockingSchedule" => Box::new(InterlockingSchedule::new(
+            p.req_u64("initial_ratio")?,
+            p.req_f64("decay_time")?,
+        )?),
+        "AdjustingSchedule" => {
+            let target = match p.req_str("target")? {
+                "ratio" => AdjustingTarget::Ratio,
+                "interval" => AdjustingTarget::Interval,
+                other => return Err(p.bad_value("target", other)),
+            };
+            Box::new(AdjustingSchedule::new(
+                target,
+                p.req_f64("start")?,
+                p.req_f64("step")?,
+                p.opt_f64("minimum")?,
+                p.opt_f64("maximum")?,
+            )?)
+        }
+        "Sidman" => Box::new(Sidman::new(
+            p.req_f64("shock_shock_interval")?,
+            p.req_f64("response_shock_interval")?,
+            p.opt_f64("shock_magnitude")?.unwrap_or(1.0),
+        )?),
+        "DiscriminatedAvoidance" => Box::new(DiscriminatedAvoidance::new(
+            p.req_f64("warning_duration")?,
+            p.req_f64("iti")?,
+            p.opt_f64("shock_magnitude")?.unwrap_or(1.0),
+        )?),
+        "Escape" => Box::new(Escape::new(
+            p.req_f64("trial_duration")?,
+            p.req_f64("iti")?,
+            p.opt_f64("shock_magnitude")?.unwrap_or(1.0),
+        )?),
+        _ => return Err(unknown_type(ty)),
+    };
+    Ok(schedule)
+}
 
-        // --- compound ---------------------------------------------------
+/// `Timeout` or `ResponseCost`.
+#[inline(never)]
+fn build_wrapper(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
+    let ty = p.ty;
+    let schedule: Box<dyn Schedule> = match ty {
+        "Timeout" => Box::new(Timeout::new(
+            p.req_schedule("inner")?,
+            p.req_f64("duration")?,
+            p.opt_bool("reset_on_response")?.unwrap_or(false),
+        )?),
+        "ResponseCost" => Box::new(ResponseCost::new(
+            p.req_schedule("inner")?,
+            p.req_f64("amount")?,
+            p.opt_str("unit")?.unwrap_or("token").to_string(),
+            p.opt_f64("initial_balance")?,
+        )?),
+        _ => return Err(unknown_type(ty)),
+    };
+    Ok(schedule)
+}
+
+/// `Concurrent`.
+#[inline(never)]
+fn build_concurrent(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
+    let ty = p.ty;
+    let schedule: Box<dyn Schedule> = match ty {
         "Concurrent" => {
             let mut components: IndexMap<String, Box<dyn Schedule>> = IndexMap::default();
             for (key, cspec) in p.req_object("components")? {
@@ -270,6 +351,16 @@ pub fn from_spec(spec: &Value) -> Result<Box<dyn Schedule>> {
                 None => conc,
             })
         }
+        _ => return Err(unknown_type(ty)),
+    };
+    Ok(schedule)
+}
+
+/// A type that holds two schedules.
+#[inline(never)]
+fn build_pair(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
+    let ty = p.ty;
+    let schedule: Box<dyn Schedule> = match ty {
         "Alternative" => Box::new(Alternative::new(
             p.req_schedule("first")?,
             p.req_schedule("second")?,
@@ -278,16 +369,6 @@ pub fn from_spec(spec: &Value) -> Result<Box<dyn Schedule>> {
             p.req_schedule("first")?,
             p.req_schedule("second")?,
         )?),
-        "Multiple" => Box::new(Multiple::new(
-            p.req_schedule_list("components")?,
-            p.opt_str_vec("stimuli")?,
-        )?),
-        "Mixed" => Box::new(Mixed::new(p.req_schedule_list("components")?)?),
-        "Chained" => Box::new(Chained::new(
-            p.req_schedule_list("components")?,
-            p.opt_str_vec("stimuli")?,
-        )?),
-        "Tandem" => Box::new(Tandem::new(p.req_schedule_list("components")?)?),
         "Interpolate" => Box::new(Interpolate::new(
             p.req_schedule("base")?,
             p.req_schedule("probe")?,
@@ -303,60 +384,36 @@ pub fn from_spec(spec: &Value) -> Result<Box<dyn Schedule>> {
             p.req_schedule("overall")?,
             p.req_schedule("unit")?,
         )),
+        _ => return Err(unknown_type(ty)),
+    };
+    Ok(schedule)
+}
 
-        // --- progressive and adjusting ----------------------------------
-        "ProgressiveRatio" => {
-            let step_fn = match p.req_str("step")? {
-                "arithmetic" => arithmetic(
-                    p.opt_u32("start")?.unwrap_or(1),
-                    p.opt_u32("step_size")?.unwrap_or(1),
-                )?,
-                "geometric" => geometric(
-                    p.opt_u32("start")?.unwrap_or(1),
-                    p.opt_f64("ratio")?.unwrap_or(2.0),
-                )?,
-                "richardson_roberts" => richardson_roberts(),
-                other => return Err(p.bad_value("step", other)),
-            };
-            Box::new(ProgressiveRatio::new(step_fn))
-        }
-        "InterlockingSchedule" => Box::new(InterlockingSchedule::new(
-            p.req_u64("initial_ratio")?,
-            p.req_f64("decay_time")?,
+/// A type that holds a list of schedules.
+#[inline(never)]
+fn build_list(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
+    let ty = p.ty;
+    let schedule: Box<dyn Schedule> = match ty {
+        "Multiple" => Box::new(Multiple::new(
+            p.req_schedule_list("components")?,
+            p.opt_str_vec("stimuli")?,
         )?),
-        "AdjustingSchedule" => {
-            let target = match p.req_str("target")? {
-                "ratio" => AdjustingTarget::Ratio,
-                "interval" => AdjustingTarget::Interval,
-                other => return Err(p.bad_value("target", other)),
-            };
-            Box::new(AdjustingSchedule::new(
-                target,
-                p.req_f64("start")?,
-                p.req_f64("step")?,
-                p.opt_f64("minimum")?,
-                p.opt_f64("maximum")?,
-            )?)
-        }
+        "Mixed" => Box::new(Mixed::new(p.req_schedule_list("components")?)?),
+        "Chained" => Box::new(Chained::new(
+            p.req_schedule_list("components")?,
+            p.opt_str_vec("stimuli")?,
+        )?),
+        "Tandem" => Box::new(Tandem::new(p.req_schedule_list("components")?)?),
+        _ => return Err(unknown_type(ty)),
+    };
+    Ok(schedule)
+}
 
-        // --- aversive ---------------------------------------------------
-        "Sidman" => Box::new(Sidman::new(
-            p.req_f64("shock_shock_interval")?,
-            p.req_f64("response_shock_interval")?,
-            p.opt_f64("shock_magnitude")?.unwrap_or(1.0),
-        )?),
-        "DiscriminatedAvoidance" => Box::new(DiscriminatedAvoidance::new(
-            p.req_f64("warning_duration")?,
-            p.req_f64("iti")?,
-            p.opt_f64("shock_magnitude")?.unwrap_or(1.0),
-        )?),
-        "Escape" => Box::new(Escape::new(
-            p.req_f64("trial_duration")?,
-            p.req_f64("iti")?,
-            p.opt_f64("shock_magnitude")?.unwrap_or(1.0),
-        )?),
-
-        // --- trial-based ------------------------------------------------
+/// `MatchingToSample`.
+#[inline(never)]
+fn build_matching_to_sample(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
+    let ty = p.ty;
+    let schedule: Box<dyn Schedule> = match ty {
         "MatchingToSample" => Box::new(
             MatchingToSample::new(
                 p.req_u32("n_comparisons")?,
@@ -373,6 +430,16 @@ pub fn from_spec(spec: &Value) -> Result<Box<dyn Schedule>> {
             )?
             .with_correction(p.opt_correction("correction")?)?,
         ),
+        _ => return Err(unknown_type(ty)),
+    };
+    Ok(schedule)
+}
+
+/// `GoNoGo`.
+#[inline(never)]
+fn build_go_no_go(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
+    let ty = p.ty;
+    let schedule: Box<dyn Schedule> = match ty {
         "GoNoGo" => Box::new(GoNoGo::new(
             p.opt_f64("go_probability")?.unwrap_or(0.5),
             p.opt_f64("response_window")?.unwrap_or(5.0),
@@ -382,8 +449,7 @@ pub fn from_spec(spec: &Value) -> Result<Box<dyn Schedule>> {
             p.opt_schedule("false_alarm")?,
             p.opt_u64("seed")?,
         )?),
-
-        other => return Err(config(format!("unknown schedule type: {other:?}"))),
+        _ => return Err(unknown_type(ty)),
     };
     Ok(schedule)
 }
@@ -444,6 +510,10 @@ fn build_ri(p: &Params<'_>) -> Result<RI> {
 // -----------------------------------------------------------------------------
 // Parameter access
 // -----------------------------------------------------------------------------
+
+fn unknown_type(ty: &str) -> ContingencyError {
+    config(format!("unknown schedule type: {ty:?}"))
+}
 
 fn config(msg: String) -> ContingencyError {
     ContingencyError::Config(msg)

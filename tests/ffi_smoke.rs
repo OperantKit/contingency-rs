@@ -251,3 +251,78 @@ fn from_spec_reports_bad_json_and_bad_spec() {
     // SAFETY: NULL is the documented error case.
     assert!(unsafe { opk_from_spec(std::ptr::null()) }.is_null());
 }
+
+// -----------------------------------------------------------------------
+// opk_from_dsl
+// -----------------------------------------------------------------------
+
+#[cfg(feature = "dsl")]
+#[test]
+fn from_dsl_builds_fr() {
+    let source = CString::new("FR 5").unwrap();
+    // SAFETY: `source` is a valid NUL-terminated string for the call.
+    let handle = unsafe { opk_from_dsl(source.as_ptr()) };
+    assert!(!handle.is_null());
+    let fired: Vec<bool> = (1..=5)
+        .map(|i| {
+            let (rc, out) = respond(handle, f64::from(i), "main");
+            assert_eq!(rc, 0);
+            out.reinforced
+        })
+        .collect();
+    assert_eq!(fired, vec![false, false, false, false, true]);
+    // SAFETY: live handle.
+    unsafe { opk_schedule_free(handle) };
+}
+
+#[cfg(feature = "dsl")]
+#[test]
+fn from_dsl_builds_concurrent_vi_vi_with_cod() {
+    let source = CString::new("Conc(VI 30-s, VI 60-s, COD=2-s)").unwrap();
+    // SAFETY: `source` is a valid NUL-terminated string for the call.
+    let handle = unsafe { opk_from_dsl(source.as_ptr()) };
+    assert!(!handle.is_null());
+    // Both intervals have long elapsed, so only the COD decides.
+    for (t, operandum, reinforced) in [
+        (10_000.0, "c0", true),
+        (10_000.5, "c1", false),
+        (10_003.0, "c1", true),
+    ] {
+        let (rc, out) = respond(handle, t, operandum);
+        assert_eq!(rc, 0);
+        assert_eq!(out.reinforced, reinforced, "{operandum} at {t}");
+    }
+    let (rc, _) = respond(handle, 10_004.0, "middle");
+    assert_ne!(rc, 0);
+    // SAFETY: live handle.
+    unsafe { opk_schedule_free(handle) };
+}
+
+#[cfg(feature = "dsl")]
+#[test]
+fn from_dsl_reports_rejected_text() {
+    let deep = format!("{}FR 1{}", "(".repeat(5_000), ")".repeat(5_000));
+    for bad in [
+        "",
+        "Conc(FR, VI)",
+        "FR 0",
+        "Mult(FR 1, FR 2, BO=5-s)",
+        &deep,
+    ] {
+        opk_clear_last_error();
+        let source = CString::new(bad).unwrap();
+        // SAFETY: valid NUL-terminated string.
+        let handle = unsafe { opk_from_dsl(source.as_ptr()) };
+        assert!(handle.is_null(), "{bad:?} should be rejected");
+        assert!(
+            !opk_last_error_message().is_null(),
+            "{bad:?} should set an error message"
+        );
+    }
+    opk_clear_last_error();
+    // SAFETY: the bytes end with NUL and are not UTF-8.
+    assert!(unsafe { opk_from_dsl(c"FR \xff".as_ptr()) }.is_null());
+    assert!(!opk_last_error_message().is_null());
+    // SAFETY: NULL is the documented error case.
+    assert!(unsafe { opk_from_dsl(std::ptr::null()) }.is_null());
+}

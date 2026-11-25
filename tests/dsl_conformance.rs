@@ -10,7 +10,7 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use contingency::dsl::{from_dsl_str, to_spec, BridgeError};
+use contingency::dsl::{from_dsl_str, to_spec, BridgeError, MAX_DEPTH, MAX_SCHEDULES};
 use contingency::spec::{from_spec, SPEC_TYPES};
 use contingency::{ContingencyError, Outcome, ResponseEvent, Schedule};
 use contingency_dsl::{expand_bindings, parse};
@@ -513,6 +513,89 @@ fn an_algorithm_number_out_of_range_is_rejected() {
             matches!(result, Err(BridgeError::Config(_))),
             "{source}: {result:?}"
         );
+    }
+}
+
+#[test]
+fn a_program_nested_too_deep_is_rejected() {
+    let nest =
+        |open: &str, close: &str, n: usize| format!("{}FR 1{}", open.repeat(n), close.repeat(n));
+    let wide = |name: &str, n: usize| format!("{name}(FR 1{})", ", FR 1".repeat(n - 1));
+    // a0 is one level deep and each later name is one deeper.
+    let chain = |n: usize| {
+        let lets: String = (1..n)
+            .map(|i| format!("let a{i} = Alt(a{}, FR 1)\n", i - 1))
+            .collect();
+        format!("let a0 = FR 1\n{lets}a{}", n - 1)
+    };
+    let d = MAX_DEPTH;
+    for source in [
+        nest("(", ")", d),
+        nest("Alt(FR 1, ", ")", d - 1),
+        nest("Conc(FR 1, FR 1, PUNISH(changeover)=", ")", d / 2 - 1),
+        nest("(", " ResponseCost(amount=2))", d / 2),
+        wide("Alt", d),
+        wide("Conj", d),
+        wide("Tand", 1_000),
+        chain(d),
+    ] {
+        let result = from_dsl_str(&source).map(|_| ());
+        assert_eq!(result, Ok(()), "{source}");
+    }
+    for source in [
+        nest("(", ")", d + 1),
+        nest("(", ")", 5_000),
+        // A bracket that does not close.
+        "(".repeat(5_000),
+        nest("Alt(FR 1, ", ")", d),
+        nest("Conc(FR 1, FR 1, PUNISH(changeover)=", ")", 1_000),
+        nest("Repeat(2, ", ")", 1_000),
+        format!("FR 1 @x({}1{})", "[".repeat(1_000), "]".repeat(1_000)),
+        wide("Alt", d + 1),
+        wide("Conj", 1_000),
+        chain(d + 1),
+        chain(5_000),
+        format!("{}\nAlt(FR 1, {})", "let a = FR 1", wide("Alt", d)),
+    ] {
+        let result = from_dsl_str(&source).map(|_| ());
+        let Err(BridgeError::Config(error)) = result else {
+            panic!("{:.80}: {result:?}", source);
+        };
+        assert!(error.to_string().contains("nests deeper"), "{error}");
+    }
+}
+
+#[test]
+fn a_program_with_too_many_schedules_is_rejected() {
+    // Each name stands for twice as many schedules as the one before.
+    let doubling = |n: usize| {
+        let lets: String = (1..=n)
+            .map(|i| format!("let a{i} = Tand(a{0}, a{0})\n", i - 1))
+            .collect();
+        format!("let a0 = FR 1\n{lets}a{n}")
+    };
+    for source in [
+        format!("Repeat({MAX_SCHEDULES}, FR 1)"),
+        "Repeat(300, Repeat(300, FR 1))".to_string(),
+        doubling(10),
+        // A name that is not used is not counted.
+        format!("let a = Repeat({MAX_SCHEDULES}, FR 1)\nFR 5"),
+    ] {
+        assert!(from_dsl_str(&source).is_ok(), "{source}");
+    }
+    for source in [
+        format!("Repeat({}, FR 1)", MAX_SCHEDULES + 1),
+        "Repeat(1000000000000000000000000, FR 1)".to_string(),
+        "Repeat(1000, Repeat(1000, FR 1))".to_string(),
+        "Conc(FR 1, FR 1, PUNISH(changeover)=Repeat(1000000, FR 1))".to_string(),
+        doubling(30),
+        format!("let a = Repeat({MAX_SCHEDULES}, FR 1)\nTand(a, FR 1)"),
+    ] {
+        let result = from_dsl_str(&source).map(|_| ());
+        let Err(BridgeError::Config(error)) = result else {
+            panic!("{source}: {result:?}");
+        };
+        assert!(error.to_string().contains("more than"), "{error}");
     }
 }
 

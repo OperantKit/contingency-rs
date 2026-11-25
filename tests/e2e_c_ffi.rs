@@ -57,8 +57,10 @@ fn find_lib_dir(target_dir: &Path) -> Option<PathBuf> {
     } else {
         "debug"
     };
-    for profile in [primary, fallback] {
-        let d = target_dir.join(profile);
+    // `cargo test` writes the cdylib of its own feature set to `deps/` and
+    // leaves the one of the last `cargo build` next to it.
+    for dir in [format!("{primary}/deps"), primary.into(), fallback.into()] {
+        let d = target_dir.join(dir);
         if !d.is_dir() {
             continue;
         }
@@ -185,6 +187,37 @@ int main(void) {
         fprintf(stderr, "opk_from_spec(bad) should fail with a message\n"); return 17;
     }
 
+#ifdef CONTINGENCY_DSL
+    /* build FR 5 and Conc(VI 30-s, VI 60-s, COD=2-s) from DSL text */
+    OpkSchedule *dfr = opk_from_dsl("FR 5");
+    if (!dfr) { fprintf(stderr, "opk_from_dsl(FR): %s\n", opk_last_error_message()); return 18; }
+    for (int i = 1; i <= 5; ++i) {
+        int rc = opk_schedule_step(dfr, (double)i, true, (double)i, op, &out);
+        if (rc != 0) { fprintf(stderr, "DSL FR step %d rc=%d\n", i, rc); return 19; }
+        if (out.reinforced != (i == 5)) { fprintf(stderr, "DSL FR wrong at %d\n", i); return 20; }
+    }
+    opk_schedule_free(dfr);
+
+    OpkSchedule *dconc = opk_from_dsl("Conc(VI 30-s, VI 60-s, COD=2-s)");
+    if (!dconc) { fprintf(stderr, "opk_from_dsl(Conc): %s\n", opk_last_error_message()); return 21; }
+    if (opk_schedule_step(dconc, 10000.0, true, 10000.0, "c0", &out) != 0 || !out.reinforced) {
+        fprintf(stderr, "DSL Conc: c0 not reinforced\n"); return 22;
+    }
+    if (opk_schedule_step(dconc, 10000.5, true, 10000.5, "c1", &out) != 0 || out.reinforced) {
+        fprintf(stderr, "DSL Conc: c1 reinforced within the COD\n"); return 23;
+    }
+    if (opk_schedule_step(dconc, 10003.0, true, 10003.0, "c1", &out) != 0 || !out.reinforced) {
+        fprintf(stderr, "DSL Conc: c1 not reinforced after the COD\n"); return 24;
+    }
+    opk_schedule_free(dconc);
+
+    opk_clear_last_error();
+    if (opk_from_dsl("Conc(FR, VI)") != NULL || opk_last_error_message() == NULL) {
+        fprintf(stderr, "opk_from_dsl(bad) should fail with a message\n"); return 25;
+    }
+    printf("DSL ");
+#endif
+
     printf("OK\n");
     return 0;
 }
@@ -249,6 +282,9 @@ fn c_program_links_and_runs() {
         .arg("-lcontingency")
         .arg("-o")
         .arg(&bin_path);
+    if cfg!(feature = "dsl") {
+        cmd.arg("-DCONTINGENCY_DSL");
+    }
     // Help the dynamic loader find libcontingency at runtime on
     // Unix-likes (we could link statically, but prefer the cdylib
     // path since that is the distribution artifact).

@@ -107,6 +107,47 @@ def test_from_spec_rejects_bad_spec_with_value_error(spec: Any) -> None:
         cc.from_spec(spec)
 
 
+# ---------------------------------------------------------------------------
+# from_dsl
+# ---------------------------------------------------------------------------
+
+needs_dsl = pytest.mark.skipif(
+    not hasattr(cc, "from_dsl"), reason="built without the dsl feature"
+)
+
+
+@needs_dsl
+def test_from_dsl_builds_fr() -> None:
+    for s in (cc.from_dsl("FR 5"), cc.Schedule.from_dsl("FR 5")):
+        got = [s.step(float(t), cc.ResponseEvent(float(t))).reinforced for t in range(1, 6)]
+        assert got == [False, False, False, False, True]
+
+
+@needs_dsl
+def test_from_dsl_builds_concurrent_vi_vi_with_cod() -> None:
+    s = cc.from_dsl("Conc(VI 30-s, VI 60-s, COD=2-s)")
+    # Both intervals have long elapsed, so only the COD decides.
+    assert s.step(10000.0, cc.ResponseEvent(10000.0, "c0")).reinforced
+    assert not s.step(10000.5, cc.ResponseEvent(10000.5, "c1")).reinforced
+    assert s.step(10003.0, cc.ResponseEvent(10003.0, "c1")).reinforced
+
+
+@needs_dsl
+@pytest.mark.parametrize(
+    "source",
+    [
+        "",
+        "Conc(FR, VI)",
+        "FR 0",
+        "Mult(FR 1, FR 2, BO=5-s)",
+        "(" * 5000 + "FR 1" + ")" * 5000,
+    ],
+)
+def test_from_dsl_rejects_text_with_value_error(source: str) -> None:
+    with pytest.raises(ValueError):
+        cc.from_dsl(source)
+
+
 def test_spec_types_lists_every_type() -> None:
     assert len(cc.SPEC_TYPES) == 37
     assert len(set(cc.SPEC_TYPES)) == 37

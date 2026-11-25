@@ -101,16 +101,36 @@ impl From<BridgeError> for ContingencyError {
 
 type Result<T> = std::result::Result<T, BridgeError>;
 
+/// The deepest nesting [`from_dsl_str`] accepts, with `let` names replaced
+/// by what they stand for. `Alt` and `Conj` of *n* components count as
+/// *n* - 1 levels, the pairs the spec writes them in; brackets of any kind
+/// count as a level each.
+///
+/// The parser and the spec builder recurse, so text without a limit could
+/// end the host process with a stack overflow.
+pub const MAX_DEPTH: usize = 32;
+
+/// The largest number of simple schedules [`from_dsl_str`] builds from one
+/// program, with `let` names replaced and `Repeat` written out.
+pub const MAX_SCHEDULES: u64 = 100_000;
+
 /// Build a schedule from contingency-dsl text, with times in seconds.
 ///
 /// # Errors
 ///
 /// [`BridgeError::Dsl`] when the text is not a valid program of one
 /// schedule, [`BridgeError::Unrepresentable`] when the spec has no form
-/// for it, and [`BridgeError::Config`] when the engine rejects it.
+/// for it, and [`BridgeError::Config`] when the engine rejects it or the
+/// program is larger than [`MAX_DEPTH`] or [`MAX_SCHEDULES`].
 pub fn from_dsl_str(source: &str) -> Result<Box<dyn Schedule>> {
+    // Before anything that recurses. Text that has no tokens is left to the
+    // parser, which reports it.
+    if let Ok(tokens) = tokenize(source) {
+        check_nesting(&tokens)?;
+    }
     let program = parse(source)?;
     check_source(&tokenize(source)?)?;
+    check_extent(&program)?;
     let spec = to_spec(&expand_bindings(program), 1.0)?;
     Ok(from_spec(&spec)?)
 }
@@ -143,6 +163,92 @@ pub fn to_spec(program: &Program, time_unit_seconds: f64) -> Result<Value> {
     let schedule = apply_program_decls(program, schedule.clone())?;
     let scope = algorithm_scope(&program.program_annotations, None)?;
     Translator { time_unit_seconds }.expr(&schedule, scope.as_ref())
+}
+
+/// Reject text whose brackets nest deeper than [`MAX_DEPTH`].
+fn check_nesting(tokens: &[Token]) -> Result<()> {
+    let mut depth = 0_usize;
+    for token in tokens {
+        match token.ty {
+            TokenType::LParen | TokenType::LBracket | TokenType::LBrace => depth += 1,
+            TokenType::RParen | TokenType::RBracket | TokenType::RBrace => {
+                depth = depth.saturating_sub(1);
+            }
+            _ => {}
+        }
+        if depth > MAX_DEPTH {
+            return Err(too_deep());
+        }
+    }
+    Ok(())
+}
+
+fn too_deep() -> BridgeError {
+    config(format!("the program nests deeper than {MAX_DEPTH} levels"))
+}
+
+/// How large a schedule is once `let` names are replaced.
+#[derive(Clone, Copy)]
+struct Extent {
+    depth: usize,
+    schedules: u64,
+}
+
+/// Reject a program that is larger than [`MAX_DEPTH`] or [`MAX_SCHEDULES`],
+/// without replacing its `let` names.
+fn check_extent(program: &Program) -> Result<()> {
+    let ProgramSchedule::Operant(schedule) = &program.schedule else {
+        return Ok(());
+    };
+    // A binding can refer only to the bindings before it.
+    let mut lets = BTreeMap::new();
+    for binding in &program.bindings {
+        let extent = extent(&binding.value, &lets)?;
+        lets.insert(binding.name.as_str(), extent);
+    }
+    extent(schedule, &lets)?;
+    Ok(())
+}
+
+fn extent(expr: &ScheduleExpr, lets: &BTreeMap<&str, Extent>) -> Result<Extent> {
+    if let ScheduleExpr::IdentifierRef(r) = expr {
+        if let Some(bound) = lets.get(r.name.as_str()) {
+            return Ok(*bound);
+        }
+    }
+    let mut depth = 0;
+    let mut schedules = 0_u64;
+    let mut add = |inner: Extent| {
+        depth = inner.depth.max(depth);
+        schedules = schedules.saturating_add(inner.schedules);
+    };
+    map_children(expr.clone(), &mut |child| {
+        add(extent(&child, lets)?);
+        Ok(child)
+    })?;
+    match expr {
+        ScheduleExpr::Compound(c) if matches!(c.combinator, Combinator::Alt | Combinator::Conj) => {
+            depth += c.components.len().saturating_sub(2);
+        }
+        ScheduleExpr::Modifier(m) if m.kind == ModifierKind::Repeat => {
+            // A float-to-integer cast saturates.
+            schedules = schedules.saturating_mul(m.value.unwrap_or(1.0) as u64);
+        }
+        _ => {}
+    }
+    let extent = Extent {
+        depth: depth + 1,
+        schedules: schedules.max(1),
+    };
+    if extent.depth > MAX_DEPTH {
+        return Err(too_deep());
+    }
+    if extent.schedules > MAX_SCHEDULES {
+        return Err(config(format!(
+            "the program has more than {MAX_SCHEDULES} schedules"
+        )));
+    }
+    Ok(extent)
 }
 
 /// Reject text that the parser accepts but whose syntax tree says something

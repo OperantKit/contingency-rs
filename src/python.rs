@@ -367,6 +367,15 @@ impl PySchedule {
         build_from_spec(spec)
     }
 
+    /// Build a schedule from contingency-dsl text.
+    ///
+    /// Same as the module-level :func:`from_dsl`.
+    #[cfg(feature = "dsl")]
+    #[classmethod]
+    fn from_dsl(_cls: &Bound<'_, PyType>, source: &str) -> PyResult<Self> {
+        build_from_dsl(source)
+    }
+
     // ------------------------------------------------------------------
     // Ratio family
     // ------------------------------------------------------------------
@@ -789,6 +798,24 @@ fn py_from_spec(spec: &Bound<'_, PyAny>) -> PyResult<PySchedule> {
     build_from_spec(spec)
 }
 
+#[cfg(feature = "dsl")]
+fn build_from_dsl(source: &str) -> PyResult<PySchedule> {
+    let schedule = crate::dsl::from_dsl_str(source).map_err(|e| map_err(e.into()))?;
+    Ok(PySchedule::from_box(schedule))
+}
+
+/// Build a schedule from contingency-dsl text, with times in seconds.
+///
+/// Present only when the extension was built with the ``dsl`` feature.
+/// Raises ``ValueError`` when the text is not a valid program of one
+/// schedule, or asks for something the engine has no form for.
+#[cfg(feature = "dsl")]
+#[pyfunction]
+#[pyo3(name = "from_dsl")]
+fn py_from_dsl(source: &str) -> PyResult<PySchedule> {
+    build_from_dsl(source)
+}
+
 // ---------------------------------------------------------------------------
 // Respondent Tier A expansion
 // ---------------------------------------------------------------------------
@@ -866,6 +893,8 @@ fn contingency_core(m: &Bound<'_, PyModule>) -> PyResult<()> {
     m.add_function(wrap_pyfunction!(pr_geometric, m)?)?;
     m.add_function(wrap_pyfunction!(pr_richardson_roberts, m)?)?;
     m.add_function(wrap_pyfunction!(py_from_spec, m)?)?;
+    #[cfg(feature = "dsl")]
+    m.add_function(wrap_pyfunction!(py_from_dsl, m)?)?;
     m.add_function(wrap_pyfunction!(expand_respondent, m)?)?;
     m.add(
         "UnresolvedError",

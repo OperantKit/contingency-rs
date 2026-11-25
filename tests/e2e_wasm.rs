@@ -1,7 +1,7 @@
 //! E2E test: build the WASM bindings with `wasm-pack build --target
 //! nodejs`, write a tiny Node.js driver that imports the generated JS
-//! shim and exercises `Schedule.fr(3)` and `Schedule.fromSpec`, then run
-//! it with `node`.
+//! shim and exercises `Schedule.fr(3)`, `Schedule.fromSpec` and (with the
+//! `dsl` feature) `Schedule.fromDsl`, then run it with `node`.
 //!
 //! This flavour avoids the dev-dep pull-in that `wasm-pack test` does
 //! (proptest + its getrandom versions don't build for wasm32 without
@@ -65,15 +65,19 @@ fn wasm_pack_build_and_node_smoke() {
     let _ = std::fs::remove_dir_all(&pkg_dir);
 
     // 1. wasm-pack build --target nodejs --dev
-    let build = Command::new("wasm-pack")
-        .args([
-            "build",
-            "--target",
-            "nodejs",
-            "--dev",
-            "--out-dir",
-            pkg_dir.file_name().unwrap().to_str().unwrap(),
-        ])
+    let mut wasm_pack = Command::new("wasm-pack");
+    wasm_pack.args([
+        "build",
+        "--target",
+        "nodejs",
+        "--dev",
+        "--out-dir",
+        pkg_dir.file_name().unwrap().to_str().unwrap(),
+    ]);
+    if cfg!(feature = "dsl") {
+        wasm_pack.args(["--", "--features", "dsl"]);
+    }
+    let build = wasm_pack
         .current_dir(&crate_dir)
         .output()
         .expect("failed to invoke wasm-pack build");
@@ -173,6 +177,32 @@ let threw = false;
 try { Schedule.fromSpec('not json'); } catch (e) { threw = true; }
 assert(threw, 'fromSpec should throw on bad JSON');
 
+// FR 5 and Conc(VI 30-s, VI 60-s, COD=2-s) built from DSL text.
+if (process.argv[2] === 'dsl') {
+    const dfr = Schedule.fromDsl('FR 5');
+    const dfired = [1, 2, 3, 4, 5].map((t) => dfr.step(t, new ResponseEvent(t, 'main')).reinforced);
+    assert(JSON.stringify(dfired) === '[false,false,false,false,true]', 'DSL FR5 pattern: ' + dfired);
+
+    // Both intervals have long elapsed, so only the COD decides.
+    const dconc = Schedule.fromDsl('Conc(VI 30-s, VI 60-s, COD=2-s)');
+    const respond = (t, operandum) => dconc.step(t, new ResponseEvent(t, operandum)).reinforced;
+    assert(respond(10000, 'c0'), 'DSL Conc c0');
+    assert(!respond(10000.5, 'c1'), 'DSL Conc c1 within the COD');
+    assert(respond(10003, 'c1'), 'DSL Conc c1 after the COD');
+
+    const message = (source) => {
+        try { Schedule.fromDsl(source); } catch (e) { return e instanceof Error ? e.message : String(e); }
+        return null;
+    };
+    assert(message('Conc(FR, VI)'), 'fromDsl should throw on invalid text');
+    const nest = (n) => 'Alt(FR 1, '.repeat(n) + 'FR 1' + ')'.repeat(n);
+    assert(/deeper than/.test(message(nest(5000))), 'too deep: ' + message(nest(5000)));
+    assert(message(nest(31)) === null, 'deepest accepted: ' + message(nest(31)));
+    console.log('DSL');
+} else {
+    assert(Schedule.fromDsl === undefined, 'fromDsl needs the dsl feature');
+}
+
 console.log('OK');
 "#,
     )
@@ -186,6 +216,7 @@ console.log('OK');
     // 4. Run it.
     let run = Command::new("node")
         .arg(&driver_js)
+        .args(cfg!(feature = "dsl").then_some("dsl"))
         .output()
         .expect("failed to invoke node");
 
@@ -196,7 +227,9 @@ console.log('OK');
     let _ = std::fs::remove_dir_all(&pkg_dir);
 
     assert!(
-        run.status.success() && stdout.contains("OK"),
+        run.status.success()
+            && stdout.contains("OK")
+            && stdout.contains("DSL") == cfg!(feature = "dsl"),
         "node driver failed\nstatus: {:?}\nstdout:\n{stdout}\nstderr:\n{stderr}",
         run.status,
     );
