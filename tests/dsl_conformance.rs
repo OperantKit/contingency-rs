@@ -10,7 +10,9 @@
 use std::collections::BTreeSet;
 use std::path::PathBuf;
 
-use contingency::dsl::{from_dsl_str, to_spec, BridgeError, MAX_DEPTH, MAX_SCHEDULES};
+use contingency::dsl::{
+    from_dsl_str, spec_from_dsl_str, to_spec, BridgeError, MAX_DEPTH, MAX_SCHEDULES,
+};
 use contingency::spec::{from_spec, SPEC_TYPES};
 use contingency::{ContingencyError, Outcome, ResponseEvent, Schedule};
 use contingency_dsl::{expand_bindings, parse};
@@ -153,6 +155,34 @@ fn every_representable_case_builds() {
             Err(BridgeError::Unrepresentable(_)) => assert!(case.get("error").is_some(), "{id}"),
             Err(e) => panic!("{id} {input:?}: {e}"),
         }
+    }
+}
+
+#[test]
+fn spec_from_text_is_the_checked_translation() {
+    for (id, case) in cases() {
+        let input = case["input"].as_str().expect("input");
+        assert_eq!(
+            spec_from_dsl_str(input).ok(),
+            translate(input).ok(),
+            "{id} {input:?}"
+        );
+    }
+    // Rejected by the checks, not by the translation.
+    for source in [
+        "Conc(FR3, FR5, PUNISH(1)=(FR5 ResponseCost(amount=2)) ResponseCost(amount=3))".to_string(),
+        format!(
+            "{}FR1{}",
+            "(".repeat(MAX_DEPTH + 1),
+            ")".repeat(MAX_DEPTH + 1)
+        ),
+    ] {
+        assert!(translate(&source).is_ok(), "{source}");
+        let result = spec_from_dsl_str(&source);
+        assert!(
+            matches!(result, Err(BridgeError::Config(_))),
+            "{source}: {result:?}"
+        );
     }
 }
 

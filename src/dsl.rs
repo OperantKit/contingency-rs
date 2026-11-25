@@ -126,6 +126,17 @@ pub const MAX_SCHEDULES: u64 = 100_000;
 /// for it, and [`BridgeError::Config`] when the engine rejects it or the
 /// program is larger than [`MAX_DEPTH`] or [`MAX_SCHEDULES`].
 pub fn from_dsl_str(source: &str) -> Result<Box<dyn Schedule>> {
+    Ok(from_spec(&spec_from_dsl_str(source)?)?)
+}
+
+/// Translate contingency-dsl text to the schedule spec that [`from_dsl_str`]
+/// builds its schedule from, with times in seconds.
+///
+/// # Errors
+///
+/// Those of [`from_dsl_str`], except that the engine may still reject the
+/// spec.
+pub fn spec_from_dsl_str(source: &str) -> Result<Value> {
     // Before anything that recurses. Text that has no tokens is left to the
     // parser, which reports it.
     if let Ok(tokens) = tokenize(source) {
@@ -137,8 +148,7 @@ pub fn from_dsl_str(source: &str) -> Result<Box<dyn Schedule>> {
         .unwrap_or_else(|_| Err(DslError::parse("the parser failed", SourceSpan::new(1, 1))))?;
     check_source(&tokenize(source)?)?;
     check_extent(&program)?;
-    let spec = to_spec(&expand_bindings(program), 1.0)?;
-    Ok(from_spec(&spec)?)
+    to_spec(&expand_bindings(program), 1.0)
 }
 
 /// Translate a parsed program to a schedule spec

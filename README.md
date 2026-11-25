@@ -70,7 +70,7 @@ fn main() -> contingency::Result<()> {
 
 Cargo features: `python`, `uniffi`, `serial`, `dsl`; none is on by default.
 
-With the `dsl` feature, `dsl::from_dsl_str` builds a schedule from [contingency-dsl](https://github.com/OperantKit/contingency-dsl) text, parsed by [contingency-dsl-rs](https://github.com/OperantKit/contingency-dsl-rs); times are in seconds. A syntax tree becomes a schedule spec with `dsl::to_spec`. The components of a `Conc` are the operanda `c0`, `c1`, and so on. An `@algorithm` line fixes the seed:
+With the `dsl` feature, `dsl::from_dsl_str` builds a schedule from [contingency-dsl](https://github.com/OperantKit/contingency-dsl) text, parsed by [contingency-dsl-rs](https://github.com/OperantKit/contingency-dsl-rs); times are in seconds. `dsl::spec_from_dsl_str` returns the schedule spec of a text, and `dsl::to_spec` that of a syntax tree. The components of a `Conc` are the operanda `c0`, `c1`, and so on. An `@algorithm` line fixes the seed:
 
 ```toml
 [dependencies]
