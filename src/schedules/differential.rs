@@ -82,12 +82,10 @@ pub enum DroMode {
 /// notion of "now". This mirrors other time-anchored schedules
 /// ([`crate::schedules::FT`], [`crate::schedules::VT`], etc.).
 ///
-/// For the resetting variant, if a response arrives exactly on or
-/// after the interval boundary the step performs the reinforcement
-/// *and* registers the response, meaning the next DRO timer is
-/// anchored at `now`. (Python reference: the event branch short-
-/// circuits, so a boundary-coincident event resets the timer but
-/// does not reinforce on that step.)
+/// For the resetting variant, a response that arrives exactly on or
+/// after the interval boundary is not reinforced: like any other
+/// response it resets the timer, and the next interval is anchored at
+/// `now`.
 ///
 /// For the momentary variant, responses never reset the timer but
 /// they do block reinforcement on the *next* boundary check. The

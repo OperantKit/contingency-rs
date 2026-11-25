@@ -43,7 +43,12 @@ returned.
 With `frco > 0`, a switch only *counts* as a changeover after `frco`
 consecutive responses on the new operandum. The COD timer arms only
 on the `frco`-th such response. Responses `1..frco-1` on the new
-operandum are not yet "a changeover" and are **not** COD-gated.
+operandum are not yet "a changeover" and are **not** COD-gated. A
+response on any other operandum breaks the run: with three or more
+operanda, the responses on one new operandum do not count toward a
+switch to another. (`contingency-dsl` states FRCO as N responses on the
+new operandum *before reinforcement becomes available*; here the
+responses `1..frco-1` can be reinforced.)
 
 ## State variables
 
@@ -54,6 +59,7 @@ operandum are not yet "a changeover" and are **not** COD-gated.
 | `frco` | int (const) | FRCO threshold (`>= 0`; `0` disables). |
 | `last_operandum` | str? | Operandum of the most recent **confirmed** response. |
 | `switch_time` | float? | Time of the last confirmed changeover (for COD). |
+| `new_operandum` | str? | Operandum of the FRCO streak in progress. |
 | `consecutive_new_count` | int | Running count during a FRCO streak. |
 | `pending` | dict[str, list[Reinforcer]] | Reinforcers held by the compound per operandum, oldest first (components other than FR/VR/RR/FI/VI/RI). |
 | `last_now` | float? | Monotonic-time check. |
@@ -64,6 +70,8 @@ operandum are not yet "a changeover" and are **not** COD-gated.
 fn step(now, event):
     check_monotonic(last_now, now)
     check_event_time(now, event)
+    if event is not None and event.operandum not in components:
+        raise Config(...)
     last_now = now
 
     if event is None:
@@ -72,8 +80,6 @@ fn step(now, event):
         return outcome
 
     operandum = event.operandum
-    if operandum not in components:
-        raise Config(...)
 
     // Register changeover state BEFORE gating: the changeover
     // response itself is subject to the COD it opens.
@@ -168,12 +174,15 @@ reinforcer. `reset()` clears `pending`.
 
 - First response ever (`last_operandum is None`): record operandum,
   reset streak. Not a changeover.
-- `operandum == last_operandum`: reset `consecutive_new_count = 0`.
+- `operandum == last_operandum`: reset the streak
+  (`new_operandum = None`, `consecutive_new_count = 0`).
 - `operandum != last_operandum`:
   - if `frco == 0`: set `switch_time = now`,
     `last_operandum = operandum`, reset streak. Immediate changeover.
-  - if `frco > 0`: increment `consecutive_new_count`. When it reaches
-    `frco`, confirm the changeover (set `switch_time = now`,
+  - if `frco > 0`: if `operandum != new_operandum`, start a new streak
+    (`new_operandum = operandum`, `consecutive_new_count = 0`). Then
+    increment `consecutive_new_count`. When it reaches `frco`, confirm
+    the changeover (set `switch_time = now`,
     `last_operandum = operandum`, reset streak).
 
 ### `cod_active(operandum, now)`
@@ -191,6 +200,7 @@ Returns `True` iff:
 - `component.reset()` for every component.
 - `last_operandum = None`
 - `switch_time = None`
+- `new_operandum = None`
 - `consecutive_new_count = 0`
 - `last_now = None`
 - `pending = {}`
@@ -199,7 +209,9 @@ Returns `True` iff:
 
 - `< 2` components: `Config`.
 - Negative `cod` or `frco`: `Config`.
-- Unknown operandum in event: `Config`.
+- Unknown operandum in event: `Config`. The rejected response leaves
+  the clock, the streak and the components as they were. (A schedule
+  around this one has already taken the step when the error reaches it.)
 - **Gating order**: the changeover response is covered by the COD
   window it opens. Switching to a new operandum and earning a
   reinforcer on the same response holds that reinforcer until the

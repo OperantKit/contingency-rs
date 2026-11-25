@@ -34,7 +34,10 @@
 //! operandum. The COD timer arms only on the `frco`-th such response
 //! (and at that response's timestamp). Responses `1..frco-1` on the
 //! new operandum are not yet "a changeover" and are therefore not
-//! gated; reinforcement on those early responses is allowed.
+//! gated; reinforcement on those early responses is allowed. A response
+//! on any other operandum breaks the run: with three or more operanda,
+//! the responses on one new operandum do not count toward a switch to
+//! another.
 //!
 //! # Choice analytics NOT in scope
 //!
@@ -147,6 +150,8 @@ pub struct Concurrent {
     last_operandum: Option<String>,
     switch_time: Option<f64>,
     active_cod: f64,
+    /// Operandum of the FRCO run in progress.
+    new_operandum: Option<String>,
     consecutive_new_count: u32,
     last_now: Option<f64>,
     /// Reinforcers held by the compound (components without a
@@ -181,6 +186,7 @@ impl core::fmt::Debug for Concurrent {
             .field("last_operandum", &self.last_operandum)
             .field("switch_time", &self.switch_time)
             .field("active_cod", &self.active_cod)
+            .field("new_operandum", &self.new_operandum)
             .field("consecutive_new_count", &self.consecutive_new_count)
             .field("last_now", &self.last_now)
             .field("pending", &self.pending)
@@ -300,6 +306,7 @@ impl Concurrent {
             last_operandum: None,
             switch_time: None,
             active_cod: cod,
+            new_operandum: None,
             consecutive_new_count: 0,
             last_now: None,
             pending: IndexMap::default(),
@@ -487,6 +494,19 @@ impl Concurrent {
         self.cod
     }
 
+    /// Reject a response on an operandum that has no component.
+    fn check_operandum(&self, operandum: &str) -> Result<()> {
+        if self.components.contains_key(operandum) {
+            return Ok(());
+        }
+        let mut known: Vec<&str> = self.components.keys().map(|s| s.as_str()).collect();
+        known.sort_unstable();
+        Err(ContingencyError::Config(format!(
+            "Response event references unknown operandum {operandum:?}; \
+             known operanda: {known:?}"
+        )))
+    }
+
     /// Update changeover bookkeeping for a response at `operandum`.
     /// Returns the operandum switched from when this response confirms
     /// a changeover.
@@ -500,6 +520,7 @@ impl Concurrent {
             }
             Some(last) if last == operandum => {
                 // Stayed on the same operandum: reset streak.
+                self.new_operandum = None;
                 self.consecutive_new_count = 0;
                 None
             }
@@ -514,13 +535,19 @@ impl Concurrent {
                     self.consecutive_new_count = 0;
                     Some(from_op)
                 } else {
-                    // Build the streak; only confirm on the frco-th response.
+                    // Build the streak; only confirm on the frco-th
+                    // response in a row on this operandum.
+                    if self.new_operandum.as_deref() != Some(operandum) {
+                        self.new_operandum = Some(operandum.to_string());
+                        self.consecutive_new_count = 0;
+                    }
                     self.consecutive_new_count += 1;
                     if self.consecutive_new_count >= self.frco {
                         let from_op = self.last_operandum.clone().unwrap();
                         self.switch_time = Some(now);
                         self.active_cod = self.resolve_cod(&from_op, operandum);
                         self.last_operandum = Some(operandum.to_string());
+                        self.new_operandum = None;
                         self.consecutive_new_count = 0;
                         Some(from_op)
                     } else {
@@ -553,6 +580,9 @@ impl Schedule for Concurrent {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
+        if let Some(event) = event {
+            self.check_operandum(&event.operandum)?;
+        }
         self.last_now = Some(now);
 
         let Some(event) = event else {
@@ -575,14 +605,6 @@ impl Schedule for Concurrent {
         };
 
         let operandum = event.operandum.clone();
-        if !self.components.contains_key(&operandum) {
-            let mut known: Vec<&str> = self.components.keys().map(|s| s.as_str()).collect();
-            known.sort_unstable();
-            return Err(ContingencyError::Config(format!(
-                "Response event references unknown operandum {operandum:?}; \
-                 known operanda: {known:?}"
-            )));
-        }
 
         // Update changeover bookkeeping. This happens before gating so
         // that the response which completes a changeover is itself
@@ -750,6 +772,7 @@ impl Schedule for Concurrent {
         self.last_operandum = None;
         self.switch_time = None;
         self.active_cod = self.cod;
+        self.new_operandum = None;
         self.consecutive_new_count = 0;
         self.last_now = None;
         self.pending.clear();
@@ -866,6 +889,19 @@ mod tests {
         let mut sch = Concurrent::new(comps, 0.0, 0).unwrap();
         let err = sch.step(0.1, Some(&ev("center", 0.1))).unwrap_err();
         assert!(matches!(err, ContingencyError::Config(_)));
+    }
+
+    #[test]
+    fn response_on_unknown_operandum_leaves_the_clock() {
+        let comps = make_two(Box::new(FR::new(2).unwrap()), Box::new(FR::new(2).unwrap()));
+        let mut sch = Concurrent::new(comps, 0.0, 0).unwrap();
+        let err = sch.step(5.0, Some(&ev("x", 5.0))).unwrap_err();
+        assert!(matches!(err, ContingencyError::Config(_)));
+        assert!(!sch.step(1.0, Some(&ev("left", 1.0))).unwrap().reinforced);
+        // Later steps are still checked against the last accepted one.
+        let err = sch.step(0.5, Some(&ev("x", 0.5))).unwrap_err();
+        assert!(matches!(err, ContingencyError::State(_)));
+        assert!(sch.step(1.5, Some(&ev("left", 1.5))).unwrap().reinforced);
     }
 
     #[test]
@@ -1027,6 +1063,106 @@ mod tests {
         assert!(!out.meta.contains_key("cod_suppressed"));
     }
 
+    fn three_fr1(cod: f64, frco: u32) -> Concurrent {
+        let mut m: IndexMap<String, Box<dyn Schedule>> = IndexMap::new();
+        for key in ["left", "right", "key"] {
+            m.insert(key.into(), Box::new(FR::new(1).unwrap()));
+        }
+        Concurrent::new(m, cod, frco).unwrap()
+    }
+
+    /// The responses that the COD covers (every component is FR 1).
+    fn suppressed(sch: &mut Concurrent, operanda: &[&str]) -> Vec<bool> {
+        operanda
+            .iter()
+            .enumerate()
+            .map(|(i, op)| {
+                let t = i as f64;
+                let out = sch.step(t, Some(&ev(op, t))).unwrap();
+                let held = out.meta.contains_key("cod_suppressed");
+                assert_eq!(out.reinforced, !held);
+                held
+            })
+            .collect()
+    }
+
+    #[test]
+    fn cor_counts_each_new_operandum_on_its_own() {
+        let mut sch = three_fr1(50.0, 2);
+        assert_eq!(
+            suppressed(&mut sch, &["left", "right", "key", "key", "key"]),
+            [false, false, false, true, true]
+        );
+    }
+
+    #[test]
+    fn cor_streak_broken_by_a_third_operandum() {
+        let mut sch = three_fr1(50.0, 2);
+        assert_eq!(
+            suppressed(
+                &mut sch,
+                &["left", "right", "key", "right", "key", "right", "right"]
+            ),
+            [false, false, false, false, false, false, true]
+        );
+    }
+
+    #[test]
+    fn cor_streak_broken_by_the_old_operandum_among_three() {
+        let mut sch = three_fr1(50.0, 2);
+        assert_eq!(
+            suppressed(&mut sch, &["left", "key", "left", "key", "key"]),
+            [false, false, false, false, true]
+        );
+    }
+
+    #[test]
+    fn cor_streak_survives_ticks_and_rejected_responses() {
+        let mut sch = three_fr1(50.0, 2);
+        sch.step(0.0, Some(&ev("left", 0.0))).unwrap();
+        sch.step(1.0, Some(&ev("right", 1.0))).unwrap();
+        sch.step(2.0, None).unwrap();
+        sch.step(3.0, Some(&ev("x", 3.0))).unwrap_err();
+        let out = sch.step(3.0, Some(&ev("right", 3.0))).unwrap();
+        assert_eq!(out.meta.get("cod_suppressed"), Some(&MetaValue::Bool(true)));
+    }
+
+    #[test]
+    fn cor_streak_restarts_after_a_confirmed_changeover() {
+        let mut sch = three_fr1(50.0, 2);
+        assert_eq!(
+            suppressed(
+                &mut sch,
+                &["left", "right", "right", "key", "left", "key", "key"]
+            ),
+            [false, false, true, false, false, false, true]
+        );
+    }
+
+    #[test]
+    fn cor_one_is_an_immediate_switch_among_three() {
+        let mut sch = three_fr1(50.0, 1);
+        assert_eq!(
+            suppressed(&mut sch, &["left", "right", "key"]),
+            [false, true, true]
+        );
+    }
+
+    #[test]
+    fn cor_direction_is_from_the_last_confirmed_operandum() {
+        let mut m: IndexMap<String, Box<dyn Schedule>> = IndexMap::new();
+        for key in ["left", "right", "key"] {
+            m.insert(key.into(), Box::new(FR::new(1).unwrap()));
+        }
+        let mut directional: IndexMap<(String, String), f64> = IndexMap::new();
+        directional.insert(("left".into(), "key".into()), 50.0);
+        let mut sch = Concurrent::with_extensions(m, 0.0, 2, Some(directional), None).unwrap();
+        assert_eq!(
+            suppressed(&mut sch, &["left", "right", "key", "key"]),
+            [false, false, false, true]
+        );
+    }
+
     #[test]
     fn cor_zero_immediate_switch() {
         let comps = make_two(Box::new(FR::new(1).unwrap()), Box::new(FR::new(1).unwrap()));
@@ -1160,6 +1296,17 @@ mod tests {
         sch.step(0.1, Some(&ev("right", 0.1))).unwrap();
         sch.reset();
         assert!(sch.step(0.0, Some(&ev("right", 0.0))).unwrap().reinforced);
+    }
+
+    #[test]
+    fn reset_clears_the_operandum_of_the_streak() {
+        let mut sch = three_fr1(50.0, 2);
+        suppressed(&mut sch, &["left", "right"]);
+        sch.reset();
+        assert_eq!(
+            suppressed(&mut sch, &["left", "right", "right"]),
+            [false, false, true]
+        );
     }
 
     // --- Suppression meta -------------------------------------------------

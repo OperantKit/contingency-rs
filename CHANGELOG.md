@@ -31,6 +31,11 @@
 - `tests/conformance.rs` also compares `Outcome.meta` when a fixture step records it: every recorded key must be present with an equal value (numbers within 1e-9), the same rule as the Python conformance runner.
 - `GoNoGo`: the outcome of the step whose response closes a trial now reports `meta.phase = "iti"` (the phase after the step), as contingency-py does, instead of the `"go"` / `"nogo"` phase before it.
 
+### Fixed
+
+- `Concurrent`: a response on an operandum without a component is rejected before its clock moves. It was rejected after, so a later step at an earlier time than the rejected response failed as non-monotonic.
+- `Concurrent`: with FRCO and three or more operanda, the run of consecutive responses is counted on one new operandum; a response on another new operandum starts the run over. Responses on any operandum other than the last confirmed one were counted together, so a switch could be confirmed by the first response on an operandum.
+
 ### Removed
 
 - The `rand` dependency. OS entropy for unseeded schedules comes from `getrandom`.

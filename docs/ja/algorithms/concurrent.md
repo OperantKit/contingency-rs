@@ -42,7 +42,11 @@ B の強化子を保持した step で別のコンポーネントが時間経過
 反応して初めて *チェンジオーバーとしてカウントされる*。COD タイマ
 ーはその `frco` 番目の反応でのみアームされる。新しい operandum 上
 の反応 `1..frco-1` はまだ「チェンジオーバー」ではないため、COD の
-ゲート対象には **ならない**。
+ゲート対象には **ならない**。他の operandum への反応が入ると連続は
+途切れる。operandum が 3 つ以上のとき、ある新しい operandum への反応
+は、別の operandum への切り替えの回数に数えない。(`contingency-dsl`
+の FRCO は、新しい operandum への N 回の反応の後に初めて強化が得られる、
+という定義である。ここでは反応 `1..frco-1` も強化されうる。)
 
 ## 状態変数
 
@@ -53,6 +57,7 @@ B の強化子を保持した step で別のコンポーネントが時間経過
 | `frco` | int (const) | FRCO 閾値 (`>= 0`; `0` で無効)。 |
 | `last_operandum` | str? | 最新の **確定** 反応の operandum。 |
 | `switch_time` | float? | 最後の確定チェンジオーバーの時刻 (COD 用)。 |
+| `new_operandum` | str? | 進行中の FRCO 連続の operandum。 |
 | `consecutive_new_count` | int | FRCO 連続中のランニング・カウント。 |
 | `pending` | dict[str, list[Reinforcer]] | 複合側が operandum ごとに保持する強化子 (古い順。FR/VR/RR/FI/VI/RI 以外のコンポーネント用)。 |
 | `last_now` | float? | 単調時間チェック用。 |
@@ -63,6 +68,8 @@ B の強化子を保持した step で別のコンポーネントが時間経過
 fn step(now, event):
     check_monotonic(last_now, now)
     check_event_time(now, event)
+    if event is not None and event.operandum not in components:
+        raise Config(...)
     last_now = now
 
     if event is None:
@@ -71,8 +78,6 @@ fn step(now, event):
         return outcome
 
     operandum = event.operandum
-    if operandum not in components:
-        raise Config(...)
 
     // ゲーティング前にチェンジオーバー状態を登録する。チェンジオーバー
     // 反応自体はそれが開く COD の対象となる。
@@ -166,13 +171,15 @@ FI・VI・RI は自分の `clone` を step して `Some(強化するか)` を返
 
 - 史上初の反応 (`last_operandum is None`): operandum を記録し、連続
   をリセット。チェンジオーバーではない。
-- `operandum == last_operandum`: `consecutive_new_count = 0` にリ
-  セット。
+- `operandum == last_operandum`: 連続をリセット
+  (`new_operandum = None`、`consecutive_new_count = 0`)。
 - `operandum != last_operandum`:
   - `frco == 0` の場合: `switch_time = now`、
     `last_operandum = operandum`、連続リセット。即時チェンジオーバー。
-  - `frco > 0` の場合: `consecutive_new_count` をインクリメント。
-    `frco` に達したときチェンジオーバーを確定する (`switch_time = now`、
+  - `frco > 0` の場合: `operandum != new_operandum` なら新しい連続を
+    始める (`new_operandum = operandum`、`consecutive_new_count = 0`)。
+    そのうえで `consecutive_new_count` をインクリメントし、`frco` に
+    達したときチェンジオーバーを確定する (`switch_time = now`、
     `last_operandum = operandum`、連続リセット)。
 
 ### `cod_active(operandum, now)`
@@ -190,6 +197,7 @@ FI・VI・RI は自分の `clone` を step して `Some(強化するか)` を返
 - 各コンポーネントに対して `component.reset()`。
 - `last_operandum = None`
 - `switch_time = None`
+- `new_operandum = None`
 - `consecutive_new_count = 0`
 - `last_now = None`
 - `pending = {}`
@@ -198,7 +206,9 @@ FI・VI・RI は自分の `clone` を step して `Some(強化するか)` を返
 
 - コンポーネントが `< 2` 個: `Config`。
 - 負の `cod` または `frco`: `Config`。
-- イベントに未知の operandum: `Config`。
+- イベントに未知の operandum: `Config`。拒否された反応は、時計・連続・
+  コンポーネントを元のままにする。(このスケジュールを包むスケジュールは、
+  エラーが届く時点で既にその step を受け取っている。)
 - **ゲーティング順序**: チェンジオーバー反応はそれが開く COD
   ウィンドウに覆われる。新しい operandum に切り替えて同じ反応で
   強化子が設定された場合、その強化子は COD 明けの最初の反応まで
