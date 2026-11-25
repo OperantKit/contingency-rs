@@ -70,7 +70,7 @@ fn main() -> contingency::Result<()> {
 
 Cargo の機能 (feature) は `python`・`uniffi`・`serial`・`dsl` で、既定ではどれも無効です。
 
-`dsl` 機能を有効にすると、`dsl::from_dsl_str` が [contingency-dsl](https://github.com/OperantKit/contingency-dsl) の文字列からスケジュールを組み立てます。文字列を読むのは [contingency-dsl-rs](https://github.com/OperantKit/contingency-dsl-rs) で、時間の単位は秒です。文字列をスケジュールの spec に変えるのは `dsl::spec_from_dsl_str`、構文木を変えるのは `dsl::to_spec` です。`Conc` の成分のオペランダムは `c0`・`c1`・… になります。シードは `@algorithm` の行で決めます。
+`dsl` 機能を有効にすると、`dsl::from_dsl_str` が [contingency-dsl](https://github.com/OperantKit/contingency-dsl) の文字列からスケジュールを組み立てます。文字列を読むのは [contingency-dsl-rs](https://github.com/OperantKit/contingency-dsl-rs) で、時間の単位は秒です。文字列をスケジュールの spec に変えるのは `dsl::spec_from_dsl_str`、構文木を変えるのは `dsl::to_spec` です。どの拡張も定めていない注釈は無視します。`dsl::check_annotations` はそれをエラーにします。`Conc` の成分のオペランダムは `c0`・`c1`・… になります。シードは `@algorithm` の行で決めます。
 
 ```toml
 [dependencies]

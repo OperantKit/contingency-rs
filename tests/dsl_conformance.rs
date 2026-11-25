@@ -11,7 +11,8 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use contingency::dsl::{
-    from_dsl_str, spec_from_dsl_str, to_spec, BridgeError, MAX_DEPTH, MAX_SCHEDULES,
+    check_annotations, from_dsl_str, spec_from_dsl_str, to_spec, BridgeError, MAX_DEPTH,
+    MAX_SCHEDULES,
 };
 use contingency::spec::{from_spec, SPEC_TYPES};
 use contingency::{ContingencyError, Outcome, ResponseEvent, Schedule};
@@ -184,6 +185,57 @@ fn spec_from_text_is_the_checked_translation() {
             "{source}: {result:?}"
         );
     }
+}
+
+/// [`from_dsl_str`] ignores an annotation that no extension defines.
+#[test]
+fn unknown_annotations_are_found() {
+    for keyword in [
+        "algorithm",
+        "baseline",
+        "brief",
+        "chamber",
+        "clock",
+        "dependent_measure",
+        "deprivation",
+        "hardware",
+        "history",
+        "hw",
+        "interface",
+        "iri_window",
+        "logging",
+        "microstructure",
+        "n",
+        "operandum",
+        "phase_end",
+        "reinforcer",
+        "sd",
+        "session_end",
+        "species",
+        "steady_state",
+        "strain",
+        "training_volume",
+        "warmup",
+        "warmup_exclude",
+    ] {
+        check_annotations(&format!("@{keyword}(\"x\")\nFR5")).unwrap();
+        check_annotations(&format!("FR5 @{keyword}(\"x\")")).unwrap();
+    }
+    check_annotations("FR5 @sd(\"mail@host\")").unwrap();
+    for (source, at) in [
+        ("VI 10-s @algoritm(seed=3)", "line 1, col 9"),
+        ("@species(\"rat\")\n@foo\nFR5", "line 2, col 1"),
+        ("Conc(FR5, FR6 @omission)", "line 1, col 15"),
+    ] {
+        assert!(from_dsl_str(source).is_ok(), "{source}");
+        let Err(BridgeError::Dsl(error)) = check_annotations(source) else {
+            panic!("{source}");
+        };
+        let message = error.to_string();
+        assert!(message.contains(at), "{source}: {message}");
+        assert!(message.contains("unknown annotation '@"), "{message}");
+    }
+    assert!(check_annotations("FR5 @").is_err());
 }
 
 // -----------------------------------------------------------------------------

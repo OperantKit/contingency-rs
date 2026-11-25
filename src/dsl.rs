@@ -65,7 +65,9 @@ use contingency_dsl::ast::{
 };
 use contingency_dsl::enums::{Combinator, Distribution, Domain};
 use contingency_dsl::{
-    expand_bindings, expr_to_json, parse, tokenize, DslError, SourceSpan, Token, TokenType,
+    expand_bindings, expr_to_json, parse, tokenize, AnnotationExtension, ApparatusExtension,
+    DslError, MeasurementExtension, SourceSpan, StimulusExtension, SubjectsExtension,
+    TemporalExtension, Token, TokenType,
 };
 use serde_json::{Map, Value};
 
@@ -149,6 +151,44 @@ pub fn spec_from_dsl_str(source: &str) -> Result<Value> {
     check_source(&tokenize(source)?)?;
     check_extent(&program)?;
     to_spec(&expand_bindings(program), 1.0)
+}
+
+/// Reject an annotation that none of the apparatus, measurement, stimulus,
+/// subjects and temporal extensions defines.
+///
+/// [`from_dsl_str`] and [`spec_from_dsl_str`] ignore such an annotation, so a
+/// misspelled `@algorithm(seed=...)` leaves the schedule unseeded.
+///
+/// # Errors
+///
+/// [`BridgeError::Dsl`] for the first such annotation, and for text that has
+/// no tokens.
+pub fn check_annotations(source: &str) -> Result<()> {
+    let extensions: [&dyn AnnotationExtension; 5] = [
+        &ApparatusExtension,
+        &MeasurementExtension,
+        &StimulusExtension,
+        &SubjectsExtension,
+        &TemporalExtension,
+    ];
+    let tokens = tokenize(source)?;
+    for (i, at) in tokens.iter().enumerate() {
+        if at.ty != TokenType::At {
+            continue;
+        }
+        let keyword = tokens.get(i + 1).map_or("", |t| t.value.as_str());
+        if !extensions
+            .iter()
+            .any(|e| e.annotation_keywords().contains(&keyword))
+        {
+            return Err(DslError::semantic(
+                format!("unknown annotation '@{keyword}'"),
+                SourceSpan::new(at.line, at.col),
+            )
+            .into());
+        }
+    }
+    Ok(())
 }
 
 /// Translate a parsed program to a schedule spec
