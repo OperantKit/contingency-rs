@@ -88,7 +88,7 @@ The behavior the two engines share (time tolerance 1e-9, when each schedule star
 ## Limitations
 
 - Not on crates.io; the API can still change.
-- The `dsl` feature is for Rust callers only; the C, Python, WebAssembly, and Swift/Kotlin bindings take no DSL text. It needs `std`. `dsl::from_dsl_str` takes one schedule (with its `let` bindings and declarations), not a phase sequence, and returns an error for what the engine does not run (for example a blackout between components).
+- The `dsl` feature is for Rust callers only; the C, Python, WebAssembly, and Swift/Kotlin bindings take no DSL text. It needs `std`. `dsl::from_dsl_str` takes one schedule (with its `let` bindings and declarations), not a phase sequence, and returns an error for what the engine does not run (for example a blackout between components) and for nested wrappers inside `PUNISH` (for example `(FR5 ResponseCost(amount=2)) ResponseCost(amount=3)`). Very deeply nested text (several hundred levels) overflows the stack.
 - `contingency-hil` drops `stimulus` messages, and it ignores `reinforcer` messages sent by the host.
 - `contingency-hil` advances the schedule only when a `response` message arrives. Nothing on the wire tells it that time has passed, so a reinforcer that a time-based schedule (FT, VT, RT, and similar) would deliver between responses is not sent.
 - The jsPsych plugin supports FR, VI, CRF, and EXT only.

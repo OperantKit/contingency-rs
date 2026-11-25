@@ -88,7 +88,7 @@ let schedule = from_dsl_str("@algorithm(\"fleshler-hoffman\", n=12, seed=42)\nCo
 ## 制限
 
 - crates.io に登録されておらず、API は変わることがあります。
-- `dsl` 機能は Rust から呼ぶときだけ使えます。C・Python・WebAssembly・Swift/Kotlin のバインディングは DSL の文字列を受け取りません。`std` が要ります。`dsl::from_dsl_str` が受け取るのは 1 つのスケジュール (`let` と宣言を含む) で、フェーズの列は受け取りません。エンジンが動かせないもの (たとえば成分のあいだのブラックアウト) はエラーになります。
+- `dsl` 機能は Rust から呼ぶときだけ使えます。C・Python・WebAssembly・Swift/Kotlin のバインディングは DSL の文字列を受け取りません。`std` が要ります。`dsl::from_dsl_str` が受け取るのは 1 つのスケジュール (`let` と宣言を含む) で、フェーズの列は受け取りません。エンジンが動かせないもの (たとえば成分のあいだのブラックアウト) と、`PUNISH` の中で包みを重ねた書き方 (たとえば `(FR5 ResponseCost(amount=2)) ResponseCost(amount=3)`) はエラーになります。数百段の入れ子ではスタックがあふれます。
 - `contingency-hil` は `stimulus` メッセージを捨て、ホストから送られた `reinforcer` メッセージも無視します。
 - `contingency-hil` がスケジュールを進めるのは `response` メッセージが届いたときだけです。時間が経ったことを伝えるメッセージが無いので、時間で強化するスケジュール (FT・VT・RT など) が反応と反応のあいだに出すはずの強化子は送られません。
 - jsPsych プラグインが扱えるのは FR・VI・CRF・EXT だけです。

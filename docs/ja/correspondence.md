@@ -136,8 +136,8 @@ Rust 専用ファイルは binding glue または共通ユーティリティ。
 
 Python で `contingency_dsl.analyze()` の後に `to_spec` を呼ぶ場合との違い：
 
-- `let` は展開するが、`analyze()` の残りの処理はしない。冒頭の
-  `COD` / `FRCO` と `@algorithm` は残り、入れ子の `Conc` は平坦化しない。
+- `let` は展開するが、`analyze()` の残りの処理はしない。プログラム全体の
+  宣言の `COD` / `FRCO` と `@algorithm` は残り、入れ子の `Conc` は平坦化しない。
   `analyze()` は前者を落とし、後者を平坦化する。
 - `PUNISH(名前)=S` は、その名前が指す成分 (`c0`・`c1`・…) に書く。
   Python は名前をそのまま書く。

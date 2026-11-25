@@ -64,7 +64,7 @@ use contingency_dsl::ast::{
     SpecialKind, Timeout, TimeoutWrapped, TrialBased, TrialParam,
 };
 use contingency_dsl::enums::{Combinator, Distribution, Domain};
-use contingency_dsl::{expand_bindings, expr_to_json, parse};
+use contingency_dsl::{expand_bindings, expr_to_json, parse, tokenize, Token, TokenType};
 use serde_json::{Map, Value};
 
 use crate::schedules::LAG_MAX;
@@ -109,7 +109,9 @@ type Result<T> = std::result::Result<T, BridgeError>;
 /// schedule, [`BridgeError::Unrepresentable`] when the spec has no form
 /// for it, and [`BridgeError::Config`] when the engine rejects it.
 pub fn from_dsl_str(source: &str) -> Result<Box<dyn Schedule>> {
-    let spec = to_spec(&expand_bindings(parse(source)?), 1.0)?;
+    let program = parse(source)?;
+    check_source(&tokenize(source)?)?;
+    let spec = to_spec(&expand_bindings(program), 1.0)?;
     Ok(from_spec(&spec)?)
 }
 
@@ -121,6 +123,12 @@ pub fn from_dsl_str(source: &str) -> Result<Box<dyn Schedule>> {
 /// [`BridgeError::Config`]. `time_unit_seconds` is the number of clock
 /// units in one second: `1.0` for a clock in seconds, `1000.0` for one in
 /// milliseconds.
+///
+/// The syntax tree does not hold everything the text says: a schedule in
+/// `PUNISH` with nested wrappers, for example
+/// `(FR5 ResponseCost(amount=2)) ResponseCost(amount=3)`, keeps only one of
+/// them, and an `@algorithm` number beyond 64 bits is 0. [`from_dsl_str`]
+/// rejects such text; this function cannot see it.
 ///
 /// # Errors
 ///
@@ -135,6 +143,94 @@ pub fn to_spec(program: &Program, time_unit_seconds: f64) -> Result<Value> {
     let schedule = apply_program_decls(program, schedule.clone())?;
     let scope = algorithm_scope(&program.program_annotations, None)?;
     Translator { time_unit_seconds }.expr(&schedule, scope.as_ref())
+}
+
+/// Reject text that the parser accepts but whose syntax tree says something
+/// else (see [`to_spec`]).
+fn check_source(tokens: &[Token]) -> Result<()> {
+    let tokens: Vec<&Token> = tokens
+        .iter()
+        .filter(|t| {
+            !matches!(
+                t.ty,
+                TokenType::Newline | TokenType::Indent | TokenType::Dedent
+            )
+        })
+        .collect();
+    for (i, token) in tokens.iter().enumerate() {
+        if token.ty == TokenType::KwArgName && token.value == "PUNISH" {
+            check_punisher(&tokens[i..])?;
+        }
+        // seed=<number>, n=<number>
+        if token.ty == TokenType::Number && !token.value.contains('.') {
+            let mut before = tokens[..i].iter().rev().peekable();
+            before.next_if(|t| t.ty == TokenType::Minus);
+            let named = before.next().is_some_and(|t| t.ty == TokenType::Equals)
+                && before
+                    .next()
+                    .is_some_and(|t| matches!(t.value.as_str(), "seed" | "n"));
+            if named && token.value.parse::<i64>().is_err() {
+                return Err(config(format!("{} is out of range", token.value)));
+            }
+        }
+    }
+    Ok(())
+}
+
+/// `tokens` start at a `PUNISH`. Its schedule must not have a wrapper around
+/// a group that already has one, nor an LH on a trial that has one.
+fn check_punisher(tokens: &[&Token]) -> Result<()> {
+    let is_wrapper = |t: &Token| {
+        matches!(t.value.as_str(), "TO" | "Timeout" | "ResponseCost") || t.ty == TokenType::At
+    };
+    let is_trial = |t: &Token| matches!(t.value.as_str(), "MTS" | "GoNoGo");
+    let has_lh = |group: &[&Token]| group.iter().any(|t| t.ty == TokenType::Lh);
+
+    // The schedule starts after `PUNISH ( ... ) =` and ends at the comma or
+    // the parenthesis that closes the Conc.
+    let Some(equals) = tokens.iter().position(|t| t.ty == TokenType::Equals) else {
+        return Ok(());
+    };
+    let schedule = &tokens[equals + 1..];
+    let mut open = Vec::new();
+    for (i, token) in schedule.iter().enumerate() {
+        match token.ty {
+            TokenType::LParen => open.push(i),
+            TokenType::Comma if open.is_empty() => break,
+            TokenType::RParen => {
+                let Some(start) = open.pop() else { break };
+                let Some(next) = schedule.get(i + 1) else {
+                    break;
+                };
+                let inside = &schedule[start + 1..i];
+                let before = start.checked_sub(1).map(|b| schedule[b]);
+                let grouping = before.is_none_or(|t| {
+                    matches!(
+                        t.ty,
+                        TokenType::LParen | TokenType::Comma | TokenType::Equals
+                    )
+                });
+                let nested = if grouping {
+                    (is_wrapper(next)
+                        && next.ty != TokenType::At
+                        && inside.iter().any(|t| is_wrapper(t)))
+                        || (next.ty == TokenType::Lh
+                            && has_lh(inside)
+                            && inside.iter().any(|t| is_trial(t)))
+                } else {
+                    before.is_some_and(is_trial) && next.ty == TokenType::Lh && has_lh(inside)
+                };
+                if nested {
+                    return Err(config(
+                        "a schedule in PUNISH cannot nest LH, TO, ResponseCost or @algorithm \
+                         in parentheses, nor give a trial two LH",
+                    ));
+                }
+            }
+            _ => {}
+        }
+    }
+    Ok(())
 }
 
 fn config(msg: impl Into<String>) -> BridgeError {

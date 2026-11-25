@@ -448,12 +448,142 @@ fn program_cod_reaches_a_conc_inside_punish() {
 
 #[test]
 fn wrappers_out_of_the_grammar_order_do_not_parse() {
-    // `expr_from_json` reads the wrappers in this order.
+    // `expr_from_json` reads the wrappers in this order. (Parentheses can
+    // nest them in another order: see the test below.)
     for source in [
         "FI5s ResponseCost(amount=2) TO(duration=1s, reset_on_response=false)",
         "FI5s TO(duration=1s, reset_on_response=false) LH2s",
         "FI5s ResponseCost(amount=2) LH2s",
     ] {
         assert!(parse(source).is_err(), "{source}");
+    }
+}
+
+/// The parser keeps a punisher as JSON that merges the wrappers around a
+/// schedule, so nested wrappers would give another schedule: they are
+/// rejected, not read.
+#[test]
+fn nested_wrappers_in_a_punisher_are_rejected() {
+    for punisher in [
+        "(FI5s TO(duration=1s, reset_on_response=false)) TO(duration=2s, reset_on_response=false)",
+        "(FR5 ResponseCost(amount=2)) ResponseCost(amount=3)",
+        "(FR5 ResponseCost(amount=2)) Timeout(duration=1s, reset_on_response=false)",
+        "(FI5s ResponseCost(amount=2)) TO(duration=1s, reset_on_response=false)",
+        "(VI5s @algorithm(\"fleshler-hoffman\", seed=1)) ResponseCost(amount=1)",
+        "MTS(comparisons=2, consequence=CRF, ITI=1s, LH=1s) LH2s",
+        "MTS(comparisons=2, consequence=CRF, ITI=1s, LH=1min) LH2",
+        "(MTS(comparisons=2, consequence=CRF, ITI=1s) LH1s) LH2s",
+        "Alt(FR2, (FR5 ResponseCost(amount=2)) ResponseCost(amount=3))",
+    ] {
+        for head in ["", "COD = 1s\n"] {
+            for form in ["1", "changeover", "1->2"] {
+                let source = format!("{head}Conc(FR3, FR5, PUNISH({form})={punisher})");
+                let result = from_dsl_str(&source).map(|_| ());
+                assert!(
+                    matches!(result, Err(BridgeError::Config(_))),
+                    "{source}: {result:?}"
+                );
+            }
+        }
+    }
+    for source in [
+        // One wrapper around a group, and nested wrappers outside PUNISH.
+        "Conc(FR3, FR5, PUNISH(1)=(FI5s LH2s) TO(duration=1s, reset_on_response=false))",
+        "Conc(FR3, FR5, PUNISH(1)=(FR5) ResponseCost(amount=2))",
+        "Conc((FR5 ResponseCost(amount=2)) ResponseCost(amount=3), FR5, PUNISH(1)=FR2)",
+        "(FR5 ResponseCost(amount=2)) ResponseCost(amount=3)",
+    ] {
+        assert!(from_dsl_str(source).is_ok(), "{source}");
+    }
+}
+
+#[test]
+fn an_algorithm_number_out_of_range_is_rejected() {
+    let max = i64::MAX;
+    let beyond = i128::from(max) * 10;
+    for source in [
+        format!("@algorithm(\"fleshler-hoffman\", seed={beyond})\nVI5s"),
+        format!("@algorithm(\"fleshler-hoffman\", n={beyond})\nVI5s"),
+        format!("VI5s @algorithm(\"fleshler-hoffman\", seed=-{beyond})"),
+        // The second schedule's seed would be beyond i64.
+        format!("@algorithm(\"fleshler-hoffman\", seed={max})\nConc(VI5s, VI6s)"),
+    ] {
+        let result = from_dsl_str(&source).map(|_| ());
+        assert!(
+            matches!(result, Err(BridgeError::Config(_))),
+            "{source}: {result:?}"
+        );
+    }
+}
+
+#[test]
+fn program_lh_reaches_the_leaves_it_can_hold() {
+    let held = |inner: &str| {
+        serde_json::json!({
+            "type": "LimitedHold",
+            "params": {"inner": translate(inner).unwrap(), "hold": 2.0},
+        })
+    };
+    let lh = |source: &str| translate(&format!("LH = 2s\n{source}")).unwrap();
+    for source in ["FR5", "VR5", "RR5", "CRF", "EXT", "PR 5"] {
+        assert_eq!(lh(source), translate(source).unwrap(), "{source}");
+    }
+    for source in ["FI5s", "FT5s", "DRL5s", "Lag 2", "FR3(FI5s)"] {
+        assert_eq!(lh(source), held(source), "{source}");
+    }
+    assert_eq!(
+        lh("FI5s ResponseCost(amount=2)")["params"]["inner"],
+        held("FI5s")
+    );
+    for i in 0..2 {
+        assert_eq!(
+            lh("Repeat(2, FI5s)")["params"]["components"][i],
+            held("FI5s")
+        );
+    }
+    let seeded = lh("VI5s @algorithm(\"fleshler-hoffman\", seed=3)");
+    assert_eq!(seeded["type"], "LimitedHold");
+    assert_eq!(seeded["params"]["inner"]["params"]["seed"], 3);
+}
+
+#[test]
+fn program_declarations_reach_trials_and_punishers() {
+    let fa = "GoNoGo(responseWindow=2s, consequence=CRF, ITI=1s, falseAlarm=Conc(FR1, FR2))";
+    let spec = translate(&format!("COD = 1s\nFRCO = 3\n{fa}")).unwrap();
+    assert_eq!(spec["params"]["false_alarm"]["params"]["cod"], 1.0);
+    assert_eq!(spec["params"]["false_alarm"]["params"]["frco"], 3);
+
+    // A BO of its own, even zero, takes a Mult out of the program's BO.
+    assert!(translate("BO = 5s\nMult(FR1, FR2, BO=0s)").is_ok());
+    for source in [
+        "Conc(FR3, FR5, PUNISH(1)=Mult(FR1, FR2))",
+        "GoNoGo(responseWindow=2s, consequence=CRF, ITI=1s, falseAlarm=Mult(FR1, FR2))",
+    ] {
+        assert!(translate(source).is_ok(), "{source}");
+        let result = translate(&format!("BO = 5s\n{source}"));
+        assert!(matches!(result, Err(BridgeError::Config(_))), "{source}");
+    }
+}
+
+/// A declaration makes `to_spec` rewrite the schedules inside PUNISH.
+#[test]
+fn a_declaration_that_changes_nothing_leaves_punishers_as_they_are() {
+    for source in [
+        "FI30s LH10s TO(duration=5s, reset_on_response=true) ResponseCost(amount=2)",
+        "VI30s @algorithm(\"fleshler-hoffman\", n=6, seed=9)",
+        "FR5(FI30s)",
+        "MTS(comparisons=2, consequence=FR3, ITI=1s, delay=1s, LH=3s, correction=2)",
+        "GoNoGo(responseWindow=2s, consequence=CRF, ITI=1s, falseAlarm=FT10s)",
+        "Adj(ratio, start=5, step=2, min=1)",
+        "Interlock(R0=4, T=8s)",
+        "DiscrimAv(CSUSInterval=10s, ITI=3min, mode=fixed, ShockDuration=0.5s)",
+        "PR(geometric, start=3, ratio=1.5)",
+    ] {
+        let program = format!("Conc(FR3, FR5, COD=0s, PUNISH(2)={source})");
+        assert_eq!(
+            translate(&format!("COD = 0s\n{program}")).unwrap(),
+            translate(&program).unwrap(),
+            "{source}"
+        );
     }
 }
