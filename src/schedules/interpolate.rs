@@ -28,13 +28,14 @@ use crate::constants::TIME_TOL;
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
 use crate::schedule::Schedule;
+use crate::schedules::tracked::Tracked;
 use crate::types::{MetaValue, Outcome, ResponseEvent};
 use crate::Result;
 
 /// Interpolate compound schedule.
 pub struct Interpolate {
-    base: Box<dyn Schedule>,
-    probe: Box<dyn Schedule>,
+    base: Tracked,
+    probe: Tracked,
     interval: f64,
     probe_duration: f64,
     first_probe_at: f64,
@@ -92,8 +93,8 @@ impl Interpolate {
             }
         };
         Ok(Self {
-            base,
-            probe,
+            base: Tracked::new(base),
+            probe: Tracked::new(probe),
             interval,
             probe_duration,
             first_probe_at: first,
@@ -158,6 +159,13 @@ impl Schedule for Interpolate {
     fn reset(&mut self) {
         self.base.reset();
         self.probe.reset();
+        self.anchor = None;
+        self.last_now = None;
+    }
+
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.base.restart(now);
+        self.probe.restart(now);
         self.anchor = None;
         self.last_now = None;
     }

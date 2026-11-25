@@ -133,6 +133,12 @@ impl Schedule for Mixed {
             c.reset();
         }
     }
+
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.active = 0;
+        self.last_now = None;
+        self.clocks.restart(&mut self.components, now);
+    }
 }
 
 #[cfg(test)]

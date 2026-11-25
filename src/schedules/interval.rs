@@ -131,10 +131,9 @@ impl Schedule for FI {
         self.last_now = None;
     }
 
-    fn restart(&mut self, now: f64, reinforced: bool) {
-        if !reinforced {
-            self.withdraw_and_rearm(now);
-        }
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.withdraw_and_rearm(now);
+        self.last_now = None;
     }
 }
 
@@ -259,9 +258,12 @@ impl Schedule for VI {
     }
 
     fn restart(&mut self, now: f64, reinforced: bool) {
-        if !reinforced {
+        if reinforced {
+            self.arm_time = now + self.sequence[self.cursor - 1];
+        } else {
             self.withdraw_and_rearm(now);
         }
+        self.last_now = None;
     }
 }
 
@@ -294,6 +296,8 @@ pub struct RI {
     mean_interval: f64,
     initial_rng: PyRandom,
     current_rng: PyRandom,
+    /// The interval drawn last.
+    interval: f64,
     arm_time: f64,
     last_now: Option<f64>,
 }
@@ -314,12 +318,13 @@ impl RI {
         let rng = make_master_rng(seed);
         let initial_rng = rng.clone();
         let mut current_rng = rng;
-        let arm_time = draw_exp(&mut current_rng, mean_interval);
+        let interval = draw_exp(&mut current_rng, mean_interval);
         Ok(Self {
             mean_interval,
             initial_rng,
             current_rng,
-            arm_time,
+            interval,
+            arm_time: interval,
             last_now: None,
         })
     }
@@ -337,8 +342,7 @@ impl Schedule for RI {
 
         if now + TIME_TOL >= self.arm_time {
             let reinforcer = Reinforcer::at(now);
-            let next = draw_exp(&mut self.current_rng, self.mean_interval);
-            self.arm_time = now + next;
+            self.withdraw_and_rearm(now);
             return Ok(Outcome::reinforced(reinforcer));
         }
 
@@ -351,14 +355,18 @@ impl Schedule for RI {
 
     fn reset(&mut self) {
         self.current_rng = self.initial_rng.clone();
-        self.arm_time = draw_exp(&mut self.current_rng, self.mean_interval);
+        self.interval = draw_exp(&mut self.current_rng, self.mean_interval);
+        self.arm_time = self.interval;
         self.last_now = None;
     }
 
     fn restart(&mut self, now: f64, reinforced: bool) {
-        if !reinforced {
+        if reinforced {
+            self.arm_time = now + self.interval;
+        } else {
             self.withdraw_and_rearm(now);
         }
+        self.last_now = None;
     }
 }
 
@@ -368,8 +376,8 @@ impl ArmableSchedule for RI {
     }
 
     fn withdraw_and_rearm(&mut self, now: f64) {
-        let next = draw_exp(&mut self.current_rng, self.mean_interval);
-        self.arm_time = now + next;
+        self.interval = draw_exp(&mut self.current_rng, self.mean_interval);
+        self.arm_time = now + self.interval;
     }
 }
 
@@ -458,9 +466,8 @@ impl<S: ArmableSchedule> Schedule for LimitedHold<S> {
     }
 
     fn restart(&mut self, now: f64, reinforced: bool) {
-        if !reinforced {
-            self.inner.withdraw_and_rearm(now);
-        }
+        self.inner.restart(now, reinforced);
+        self.last_now = None;
     }
 }
 

@@ -44,16 +44,22 @@ pub trait Schedule: Send {
     /// just delivered a reinforcer.
     ///
     /// Called by [`crate::schedules::Alternative`] and
-    /// [`crate::schedules::Conjunctive`] on their components, after
-    /// stepping them at `now`. `reinforced` is whether this schedule
-    /// itself reinforced on that step, in which case an interval
-    /// schedule has already set its next interval from `now`.
+    /// [`crate::schedules::Conjunctive`] on their components, and by
+    /// [`crate::schedules::SecondOrder`] on its unit at a unit
+    /// completion. `reinforced` is whether this schedule itself
+    /// reinforced on its last step, or has not been stepped since it was
+    /// built, reset or restarted. `now` may be on another clock than
+    /// the last step: the sequence compounds set the clocks of their
+    /// components back to 0.
     ///
     /// The default is [`Schedule::reset`]. FI, VI, RI and
-    /// [`crate::schedules::LimitedHold`] time their next interval from
-    /// `now` instead, because `reset` would put its start back at time
-    /// 0 while the clock goes on. Alternative and Conjunctive pass the
-    /// call on to their components.
+    /// [`crate::schedules::LimitedHold`] time an interval from `now`
+    /// instead, because `reset` would put its start back at time 0 while
+    /// the clock goes on: the interval already drawn if `reinforced`,
+    /// the next one otherwise. The compounds (Alternative, Conjunctive,
+    /// Concurrent, Multiple, Mixed, Chained, Tandem, SecondOrder,
+    /// Overlay, Interpolate, Timeout, ResponseCost) return to their
+    /// post-construction state and pass the call on to their components.
     fn restart(&mut self, _now: f64, _reinforced: bool) {
         self.reset();
     }

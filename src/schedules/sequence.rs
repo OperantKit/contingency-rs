@@ -36,7 +36,9 @@
 //! activation — not from session start or from the component's last
 //! reinforcer — exactly as in a real operant chamber where the S^D and
 //! the clock both restart on link entry. The first component runs from
-//! time 0, as a standalone schedule does. The gap between the transition
+//! time 0, as a standalone schedule does, or from the reinforcer at
+//! which an enclosing compound restarts it ([`Schedule::restart`], which
+//! sets every clock back to 0). The gap between the transition
 //! and that first step is counted by no component, so drive time-based
 //! links with a step grid fine enough for the intended timing.
 //!
@@ -115,12 +117,16 @@ fn validate_stimuli(stimuli: Option<Vec<String>>, n_components: usize) -> Result
 /// entered, its clock stays stopped until the component's first step,
 /// and resumes there at the local time it had when it was last left (0
 /// for a component that has never run). The first component runs from
-/// time 0, as a standalone schedule does.
+/// time 0, as a standalone schedule does, or from the last
+/// [`ComponentClocks::restart`].
 #[derive(Debug, Clone)]
 pub(crate) struct ComponentClocks {
     offsets: Vec<f64>,
     stopped: Vec<f64>,
     pending: Vec<bool>,
+    /// Per component: not stepped since it was built, reset, restarted
+    /// or last reinforced.
+    unused: Vec<bool>,
 }
 
 impl ComponentClocks {
@@ -129,6 +135,7 @@ impl ComponentClocks {
             offsets: vec![0.0; n],
             stopped: vec![0.0; n],
             pending: vec![false; n],
+            unused: vec![true; n],
         }
     }
 
@@ -151,6 +158,7 @@ impl ComponentClocks {
             operandum: e.operandum.clone(),
         });
         let mut inner = component.step(local, local_event.as_ref())?;
+        self.unused[index] = inner.reinforced;
         if let Some(r) = inner.reinforcer.as_mut() {
             r.time = now;
         }
@@ -167,6 +175,16 @@ impl ComponentClocks {
     pub(crate) fn reset(&mut self) {
         let n = self.offsets.len();
         *self = Self::new(n);
+    }
+
+    /// Start the next cycle of every component, on clocks set back to 0.
+    /// The first component's clock runs from `now`.
+    pub(crate) fn restart(&mut self, components: &mut [Box<dyn Schedule>], now: f64) {
+        for (component, unused) in components.iter_mut().zip(&self.unused) {
+            component.restart(0.0, *unused);
+        }
+        self.reset();
+        self.offsets[0] = now;
     }
 }
 
@@ -316,6 +334,12 @@ impl Schedule for Multiple {
         for c in self.components.iter_mut() {
             c.reset();
         }
+    }
+
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.active_index = 0;
+        self.last_now = None;
+        self.clocks.restart(&mut self.components, now);
     }
 }
 
@@ -497,6 +521,12 @@ impl Schedule for Chained {
             c.reset();
         }
     }
+
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.active_index = 0;
+        self.last_now = None;
+        self.clocks.restart(&mut self.components, now);
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -662,6 +692,12 @@ impl Schedule for Tandem {
         for c in self.components.iter_mut() {
             c.reset();
         }
+    }
+
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.active_index = 0;
+        self.last_now = None;
+        self.clocks.restart(&mut self.components, now);
     }
 }
 

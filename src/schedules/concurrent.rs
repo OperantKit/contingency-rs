@@ -68,6 +68,7 @@ use crate::{
     errors::ContingencyError,
     helpers::checks::{check_event, check_time},
     schedule::Schedule,
+    schedules::tracked::Tracked,
     types::{MetaValue, Outcome, Reinforcer, ResponseEvent},
     Result,
 };
@@ -90,12 +91,31 @@ pub enum ChangeoverPunish {
 }
 
 impl ChangeoverPunish {
-    fn schedules_mut(&mut self) -> Vec<&mut Box<dyn Schedule>> {
+    fn tracked(self) -> TrackedChangeoverPunish {
+        match self {
+            Self::All(s) => TrackedChangeoverPunish::All(Tracked::new(s)),
+            Self::Directional(map) => TrackedChangeoverPunish::Directional(tracked(map)),
+        }
+    }
+}
+
+/// [`ChangeoverPunish`] as held by a [`Concurrent`].
+enum TrackedChangeoverPunish {
+    All(Tracked),
+    Directional(IndexMap<(String, String), Tracked>),
+}
+
+impl TrackedChangeoverPunish {
+    fn schedules_mut(&mut self) -> Vec<&mut Tracked> {
         match self {
             Self::All(s) => vec![s],
             Self::Directional(map) => map.values_mut().collect(),
         }
     }
+}
+
+fn tracked<K: core::hash::Hash + Eq>(map: IndexMap<K, Box<dyn Schedule>>) -> IndexMap<K, Tracked> {
+    map.into_iter().map(|(k, s)| (k, Tracked::new(s))).collect()
 }
 
 /// Concurrent schedule with changeover gating (COD + FRCO).
@@ -141,12 +161,12 @@ impl ChangeoverPunish {
 /// does not reinforce, tick-side reinforcement is surfaced rather
 /// than consumed.
 pub struct Concurrent {
-    components: IndexMap<String, Box<dyn Schedule>>,
+    components: IndexMap<String, Tracked>,
     cod: f64,
     frco: u32,
     cod_directional: Option<IndexMap<(String, String), f64>>,
-    punish: Option<IndexMap<String, Box<dyn Schedule>>>,
-    punish_changeover: Option<ChangeoverPunish>,
+    punish: Option<IndexMap<String, Tracked>>,
+    punish_changeover: Option<TrackedChangeoverPunish>,
     last_operandum: Option<String>,
     switch_time: Option<f64>,
     active_cod: f64,
@@ -179,8 +199,8 @@ impl core::fmt::Debug for Concurrent {
             .field(
                 "punish_changeover",
                 &self.punish_changeover.as_ref().map(|c| match c {
-                    ChangeoverPunish::All(_) => vec![("*".to_string(), "*".to_string())],
-                    ChangeoverPunish::Directional(m) => m.keys().cloned().collect(),
+                    TrackedChangeoverPunish::All(_) => vec![("*".to_string(), "*".to_string())],
+                    TrackedChangeoverPunish::Directional(m) => m.keys().cloned().collect(),
                 }),
             )
             .field("last_operandum", &self.last_operandum)
@@ -297,11 +317,11 @@ impl Concurrent {
         };
 
         Ok(Self {
-            components,
+            components: tracked(components),
             cod,
             frco,
             cod_directional,
-            punish,
+            punish: punish.map(tracked),
             punish_changeover: None,
             last_operandum: None,
             switch_time: None,
@@ -344,7 +364,7 @@ impl Concurrent {
                 }
             }
         }
-        self.punish_changeover = Some(punish);
+        self.punish_changeover = Some(punish.tracked());
         Ok(self)
     }
 
@@ -375,7 +395,7 @@ impl Concurrent {
     ///
     /// Returns `(outcome, held)`.
     fn step_gated(
-        component: &mut Box<dyn Schedule>,
+        component: &mut Tracked,
         pending: &mut IndexMap<String, VecDeque<Reinforcer>>,
         now: f64,
         event: &ResponseEvent,
@@ -558,6 +578,17 @@ impl Concurrent {
         }
     }
 
+    /// Forget the changeover bookkeeping and the held reinforcers.
+    fn clear_changeover(&mut self) {
+        self.last_operandum = None;
+        self.switch_time = None;
+        self.active_cod = self.cod;
+        self.new_operandum = None;
+        self.consecutive_new_count = 0;
+        self.last_now = None;
+        self.pending.clear();
+    }
+
     /// Is reinforcement on `operandum` currently COD-gated?
     fn cod_active(&self, operandum: &str, now: f64) -> bool {
         if self.active_cod <= 0.0 {
@@ -643,7 +674,7 @@ impl Schedule for Concurrent {
         }
         let mut changeover_punished = false;
         if let Some(cp) = self.punish_changeover.as_mut() {
-            let mut fire = |p: &mut Box<dyn Schedule>, hit: bool| -> Result<()> {
+            let mut fire = |p: &mut Tracked, hit: bool| -> Result<()> {
                 if hit {
                     let out = p.step(now, Some(event))?;
                     if out.reinforced {
@@ -656,8 +687,8 @@ impl Schedule for Concurrent {
                 Ok(())
             };
             match cp {
-                ChangeoverPunish::All(p) => fire(p, changeover_from.is_some())?,
-                ChangeoverPunish::Directional(map) => {
+                TrackedChangeoverPunish::All(p) => fire(p, changeover_from.is_some())?,
+                TrackedChangeoverPunish::Directional(map) => {
                     for ((from_op, to_op), p) in map.iter_mut() {
                         let hit = changeover_from.as_deref() == Some(from_op.as_str())
                             && to_op == &operandum;
@@ -769,13 +800,22 @@ impl Schedule for Concurrent {
                 p.reset();
             }
         }
-        self.last_operandum = None;
-        self.switch_time = None;
-        self.active_cod = self.cod;
-        self.new_operandum = None;
-        self.consecutive_new_count = 0;
-        self.last_now = None;
-        self.pending.clear();
+        self.clear_changeover();
+    }
+
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        for s in self.components.values_mut() {
+            s.restart(now);
+        }
+        for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
+            s.restart(now);
+        }
+        if let Some(cp) = self.punish_changeover.as_mut() {
+            for s in cp.schedules_mut() {
+                s.restart(now);
+            }
+        }
+        self.clear_changeover();
     }
 }
 

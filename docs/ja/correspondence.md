@@ -290,7 +290,7 @@ bit 単位で同じ列を返し、unit test は CPython が出した列で固定
 | G3b | `Concurrent` の成分形式 `punish`：オペランダムごとの punishment スケジュールを強化判定後に step。メイン成分とは COD 状態を共有しない。 | `concurrent.rs:172`。 |
 | G3c | `Concurrent` は COD 中に設定された強化子を、そのオペランダムでの COD 明け最初の反応まで保持する (Herrnstein, 1961)。FR/VR/RR/FI/VI/RI は成分内で保持し (Python: `deepcopy` で試す、Rust: `clone` に対する `Schedule::probe_response`)、それ以外の成分の強化子は複合側の待ち行列に積む。 | `concurrent.rs`, `schedule.rs`。 |
 | G4 | `Chained` / `Tandem` は非アクティブ成分を step しない。 | `sequence.rs`。 |
-| G5 | `Alternative` は両成分に `(now, event)` を転送。win 時に両方が次の周期に入る。FI / VI / RI は次の間隔を強化の時点から計り、ほかの成分は reset される。 | `alternative.rs`。 |
+| G5 | `Alternative` は両成分に `(now, event)` を転送。win 時に両方が次の周期に入る。FI / VI / RI (複合の成分の中にあるものも) は次の間隔を強化の時点から計り、ほかは reset される。 | `alternative.rs`。 |
 | G6 | `DRO` momentary は event を記録する**前**に境界判定。resetting は event step での強化を pre-empt。 | `differential.rs`。 |
 | G7 | `DRH` の window は強化時にクリアしない。 | `differential.rs`。 |
 | G8 | `ProgressiveRatio` の `step_fn` は遅延評価。不正な戻り値は最初の参照時に表面化。 | `progressive.rs`。 |

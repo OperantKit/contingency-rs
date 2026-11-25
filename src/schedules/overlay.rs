@@ -27,13 +27,14 @@ use crate::prelude::*;
 
 use crate::helpers::checks::{check_event, check_time};
 use crate::schedule::Schedule;
+use crate::schedules::tracked::Tracked;
 use crate::types::{MetaValue, Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
 
 /// Overlay (punishment overlay) compound schedule.
 pub struct Overlay {
-    base: Box<dyn Schedule>,
-    punisher: Box<dyn Schedule>,
+    base: Tracked,
+    punisher: Tracked,
     last_now: Option<f64>,
 }
 
@@ -41,8 +42,8 @@ impl Overlay {
     /// Construct an overlay of `base` and `punisher`.
     pub fn new(base: Box<dyn Schedule>, punisher: Box<dyn Schedule>) -> Result<Self> {
         Ok(Self {
-            base,
-            punisher,
+            base: Tracked::new(base),
+            punisher: Tracked::new(punisher),
             last_now: None,
         })
     }
@@ -133,6 +134,12 @@ impl Schedule for Overlay {
     fn reset(&mut self) {
         self.base.reset();
         self.punisher.reset();
+        self.last_now = None;
+    }
+
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.base.restart(now);
+        self.punisher.restart(now);
         self.last_now = None;
     }
 }

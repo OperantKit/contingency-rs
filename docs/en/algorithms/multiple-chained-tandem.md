@@ -33,6 +33,10 @@ where S^D and clock both restart on link entry. The gap between the
 transition and that first step is counted by no component, so drive
 time-based links with a step grid fine enough for the intended timing.
 
+When an enclosing compound restarts the sequence at `now`
+([protocol](../protocol.md)), the first component becomes active, every
+clock goes back to 0, and the first component's clock runs from `now`.
+
 ## `Multiple` (`mult`)
 
 Cyclic rotation through components, each with its own S^D.

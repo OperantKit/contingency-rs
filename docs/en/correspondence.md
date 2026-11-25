@@ -292,7 +292,7 @@ plus an additional Timeout invariant introduced by Wave 1.
 | G3b | `Concurrent` component-form `punish`: per-operandum punishment schedule stepped after reinforcement decision; does not share COD state with the main components. | `concurrent.rs:172`. |
 | G3c | `Concurrent` holds a reinforcer set up inside the COD until the first response on that operandum after it (Herrnstein, 1961). FR/VR/RR/FI/VI/RI hold it inside the component (Python: `deepcopy` probe; Rust: `Schedule::probe_response` on a `clone`); any other component's reinforcer is queued by the compound. | `concurrent.rs`, `schedule.rs`. |
 | G4 | `Chained` / `Tandem` do not step inactive components. | `sequence.rs`. |
-| G5 | `Alternative` forwards `(now, event)` to both components; on a win both start their next cycle: FI / VI / RI time the next interval from the reinforcer, other components are reset. | `alternative.rs`. |
+| G5 | `Alternative` forwards `(now, event)` to both components; on a win both start their next cycle: FI / VI / RI (also inside a compound component) time the next interval from the reinforcer, everything else is reset. | `alternative.rs`. |
 | G6 | `DRO` momentary evaluates boundary BEFORE recording event; resetting pre-empts reinforcement on event step. | `differential.rs`. |
 | G7 | `DRH`'s window is not emptied on reinforcement. | `differential.rs`. |
 | G8 | `ProgressiveRatio`'s `step_fn` is lazy; invalid returns surface on first consultation. | `progressive.rs`. |

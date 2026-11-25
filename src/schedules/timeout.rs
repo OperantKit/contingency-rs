@@ -23,6 +23,7 @@ use crate::constants::TIME_TOL;
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
 use crate::schedule::Schedule;
+use crate::schedules::tracked::Tracked;
 use crate::types::{MetaValue, Outcome, ResponseEvent};
 use crate::Result;
 
@@ -39,7 +40,7 @@ use crate::Result;
 /// aversive event? A review of the experimental evidence.
 /// *Psychological Bulletin*, 64(6), 428-441.
 pub struct Timeout {
-    inner: Box<dyn Schedule>,
+    inner: Tracked,
     duration: f64,
     reset_on_response: bool,
     timeout_ends: Option<f64>,
@@ -70,7 +71,7 @@ impl Timeout {
             )));
         }
         Ok(Self {
-            inner,
+            inner: Tracked::new(inner),
             duration,
             reset_on_response,
             timeout_ends: None,
@@ -144,6 +145,12 @@ impl Schedule for Timeout {
 
     fn reset(&mut self) {
         self.inner.reset();
+        self.timeout_ends = None;
+        self.last_now = None;
+    }
+
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.inner.restart(now);
         self.timeout_ends = None;
         self.last_now = None;
     }

@@ -25,6 +25,7 @@ use alloc::collections::BTreeMap;
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
 use crate::schedule::Schedule;
+use crate::schedules::tracked::Tracked;
 use crate::types::{MetaValue, Outcome, ResponseEvent};
 use crate::Result;
 
@@ -32,7 +33,7 @@ use crate::Result;
 ///
 /// See module docs.
 pub struct ResponseCost {
-    inner: Box<dyn Schedule>,
+    inner: Tracked,
     amount: f64,
     unit: String,
     initial_balance: Option<f64>,
@@ -78,7 +79,7 @@ impl ResponseCost {
             }
         }
         Ok(Self {
-            inner,
+            inner: Tracked::new(inner),
             amount,
             unit,
             initial_balance,
@@ -140,6 +141,12 @@ impl Schedule for ResponseCost {
 
     fn reset(&mut self) {
         self.inner.reset();
+        self.balance = self.initial_balance;
+        self.last_now = None;
+    }
+
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.inner.restart(now);
         self.balance = self.initial_balance;
         self.last_now = None;
     }

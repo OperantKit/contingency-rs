@@ -202,6 +202,10 @@ FI・VI・RI は自分の `clone` を step して `Some(強化するか)` を返
 - `last_now = None`
 - `pending = {}`
 
+`restart(now, reinforced)` は、コンポーネントと罰のスケジュールに
+`component.reset` の代わりに `component.restart` を呼び、ほかは同じことを
+する。
+
 ## エッジケース
 
 - コンポーネントが `< 2` 個: `Config`。

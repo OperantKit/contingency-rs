@@ -57,9 +57,12 @@ reinforcer:
 - FI, VI, RI, with or without a limited hold: the next interval is timed
   from `now`, whichever component delivered the reinforcer ("measured
   from the preceding reinforcement", Ferster & Skinner, 1957, chapter 2).
-  VI and RI take the next interval of their series. When the component
-  itself reinforced, its own step has already done this.
-- Nested `Alternative` and `Conjunctive`: the same for their components.
+  VI and RI take the next interval of their series. A component that
+  itself reinforced drew it on that step, so no second one is drawn.
+- Compounds (the list is in [protocol](../protocol.md)): they return to
+  their post-construction state, with the same done to the interval
+  schedules inside them. `Multiple`, `Mixed`, `Chained` and `Tandem` go
+  back to their first component, whose clock runs from `now`.
 - Every other schedule: `reset()`.
 
 ## Reset semantics

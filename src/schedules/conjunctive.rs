@@ -19,9 +19,9 @@
 //! emitted only when both components would reinforce on the same
 //! step. In that case both start their next cycle
 //! ([`Schedule::restart`]): interval components (FI, VI, RI, with or
-//! without a limited hold) time their next interval from the
-//! reinforcer, and every other component returns to its
-//! post-construction state.
+//! without a limited hold), also inside a component that is itself a
+//! compound, time their next interval from the reinforcer, and every
+//! other schedule returns to its post-construction state.
 //!
 //! # References
 //!
@@ -33,6 +33,7 @@ use crate::prelude::*;
 
 use crate::helpers::checks::{check_event, check_time};
 use crate::schedule::Schedule;
+use crate::schedules::tracked::Tracked;
 use crate::types::{MetaValue, Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
 
@@ -48,8 +49,8 @@ use crate::Result;
 /// Ferster, C. B., & Skinner, B. F. (1957). *Schedules of
 /// reinforcement* (pp. 508-509). Appleton-Century-Crofts.
 pub struct Conjunctive {
-    first: Box<dyn Schedule>,
-    second: Box<dyn Schedule>,
+    first: Tracked,
+    second: Tracked,
     last_now: Option<f64>,
 }
 
@@ -60,8 +61,8 @@ impl Conjunctive {
         // runtime isinstance check needed. The `Result` return type
         // mirrors other schedule constructors for API uniformity.
         Ok(Self {
-            first,
-            second,
+            first: Tracked::new(first),
+            second: Tracked::new(second),
             last_now: None,
         })
     }
@@ -77,8 +78,8 @@ impl Schedule for Conjunctive {
         let second_outcome = self.second.step(now, event)?;
 
         if first_outcome.reinforced && second_outcome.reinforced {
-            self.first.restart(now, true);
-            self.second.restart(now, true);
+            self.first.restart(now);
+            self.second.restart(now);
             let mut out = Outcome {
                 reinforced: true,
                 reinforcer: Some(Reinforcer::at(now)),
@@ -97,12 +98,10 @@ impl Schedule for Conjunctive {
         self.last_now = None;
     }
 
-    fn restart(&mut self, now: f64, reinforced: bool) {
-        // A reinforcer of its own has already restarted the components.
-        if !reinforced {
-            self.first.restart(now, false);
-            self.second.restart(now, false);
-        }
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.first.restart(now);
+        self.second.restart(now);
+        self.last_now = None;
     }
 }
 

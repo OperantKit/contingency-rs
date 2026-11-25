@@ -57,9 +57,11 @@ fn step(now, event):
 - FI・VI・RI (limited hold の有無を問わない): どちらのコンポーネントが
   強化子を出したかに関わらず、次の間隔を `now` から計る ("measured from
   the preceding reinforcement", Ferster & Skinner, 1957, 第 2 章)。VI と
-  RI は系列の次の間隔を取る。コンポーネント自身が強化したときは、その
-  step で済んでいる。
-- 入れ子の `Alternative` と `Conjunctive`: その成分に同じことをする。
+  RI は系列の次の間隔を取る。自身が強化したコンポーネントは、その step で
+  引き済みなので、もう 1 つは引かない。
+- 複合スケジュール (一覧は [プロトコル](../protocol.md)): 構築直後の状態に
+  戻り、中の FI・VI・RI には同じことをする。`Multiple`・`Mixed`・`Chained`・
+  `Tandem` は最初のコンポーネントに戻り、その時計は `now` から進む。
 - ほかのスケジュール: `reset()`。
 
 ## Reset セマンティクス

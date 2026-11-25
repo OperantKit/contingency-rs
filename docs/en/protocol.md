@@ -105,10 +105,15 @@ step function, component list, COD value, etc.).
 ### `restart(now, reinforced)` (Rust)
 
 What `Alternative` and `Conjunctive` call on their components after
-delivering a reinforcer at `now`. FI, VI, RI and LimitedHold time their
-next interval from `now` (unless `reinforced` says they did so themselves
-on that step), and a nested `Alternative` or `Conjunctive` passes the
-call on to its components. Every other schedule is reset.
+delivering a reinforcer at `now`, and `SecondOrder` on its unit at a unit
+completion. FI, VI, RI and LimitedHold time an interval from `now`: the
+one they have already drawn if `reinforced` (they reinforced on their
+last step, or have not been stepped since they were built, reset or
+restarted), the next one otherwise.
+`Alternative`, `Conjunctive`, `Concurrent`, `Multiple`, `Mixed`,
+`Chained`, `Tandem`, `SecondOrder`, `Overlay`, `Interpolate`, `Timeout`
+and `ResponseCost` return to their post-construction state and pass the
+call on to their components. Every other schedule is reset.
 
 ## Value objects
 

@@ -43,8 +43,9 @@
 //! their next interval from the reinforcer, whichever component
 //! delivered it: a fixed interval is "measured from the preceding
 //! reinforcement" (Ferster & Skinner, 1957, chapter 2). VI and RI take
-//! the next interval of their series. Every other component returns to
-//! its post-construction state.
+//! the next interval of their series. The same holds for interval
+//! schedules inside a component that is itself a compound. Every other
+//! schedule returns to its post-construction state.
 //!
 //! An external [`Schedule::reset`] call returns both components to their
 //! post-construction state and clears the Alternative's own
@@ -60,6 +61,7 @@ use crate::prelude::*;
 
 use crate::helpers::checks::{check_event, check_time};
 use crate::schedule::Schedule;
+use crate::schedules::tracked::Tracked;
 use crate::types::{MetaValue, Outcome, ResponseEvent};
 use crate::Result;
 
@@ -77,8 +79,8 @@ use crate::Result;
 /// Ferster, C. B., & Skinner, B. F. (1957). *Schedules of
 /// reinforcement*. Appleton-Century-Crofts.
 pub struct Alternative {
-    first: Box<dyn Schedule>,
-    second: Box<dyn Schedule>,
+    first: Tracked,
+    second: Tracked,
     last_now: Option<f64>,
 }
 
@@ -88,8 +90,8 @@ impl Alternative {
     /// `first` wins on simultaneous satisfaction.
     pub fn new(first: Box<dyn Schedule>, second: Box<dyn Schedule>) -> Self {
         Self {
-            first,
-            second,
+            first: Tracked::new(first),
+            second: Tracked::new(second),
             last_now: None,
         }
     }
@@ -107,8 +109,8 @@ impl Schedule for Alternative {
         let second_outcome = self.second.step(now, event)?;
 
         if first_outcome.reinforced {
-            self.first.restart(now, first_outcome.reinforced);
-            self.second.restart(now, second_outcome.reinforced);
+            self.first.restart(now);
+            self.second.restart(now);
             let mut out = Outcome {
                 reinforced: true,
                 reinforcer: first_outcome.reinforcer,
@@ -121,8 +123,8 @@ impl Schedule for Alternative {
             return Ok(out);
         }
         if second_outcome.reinforced {
-            self.first.restart(now, first_outcome.reinforced);
-            self.second.restart(now, second_outcome.reinforced);
+            self.first.restart(now);
+            self.second.restart(now);
             let mut out = Outcome {
                 reinforced: true,
                 reinforcer: second_outcome.reinforcer,
@@ -143,12 +145,10 @@ impl Schedule for Alternative {
         self.last_now = None;
     }
 
-    fn restart(&mut self, now: f64, reinforced: bool) {
-        // A reinforcer of its own has already restarted the components.
-        if !reinforced {
-            self.first.restart(now, false);
-            self.second.restart(now, false);
-        }
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.first.restart(now);
+        self.second.restart(now);
+        self.last_now = None;
     }
 }
 

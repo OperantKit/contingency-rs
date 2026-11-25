@@ -205,6 +205,10 @@ Returns `True` iff:
 - `last_now = None`
 - `pending = {}`
 
+`restart(now, reinforced)` does the same with `component.restart` in
+place of `component.reset`, for the components and the punishment
+schedules.
+
 ## Edge cases
 
 - `< 2` components: `Config`.

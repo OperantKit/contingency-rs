@@ -1,0 +1,49 @@
+//! A component schedule together with whether its current cycle is
+//! still ahead of it.
+
+#[allow(unused_imports)]
+use crate::prelude::*;
+
+use crate::schedule::Schedule;
+use crate::types::{Outcome, ResponseEvent};
+use crate::Result;
+
+/// A component of a compound that passes [`Schedule::restart`] on.
+///
+/// `unused` is true while the component has not been stepped since it
+/// was built, reset, restarted or last reinforced: the interval it has
+/// drawn has not been used, so a restart times that same interval from
+/// the reinforcer. Otherwise a restart takes the next one.
+pub(crate) struct Tracked {
+    inner: Box<dyn Schedule>,
+    unused: bool,
+}
+
+impl Tracked {
+    pub(crate) fn new(inner: Box<dyn Schedule>) -> Self {
+        Self {
+            inner,
+            unused: true,
+        }
+    }
+
+    pub(crate) fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
+        let outcome = self.inner.step(now, event)?;
+        self.unused = outcome.reinforced;
+        Ok(outcome)
+    }
+
+    pub(crate) fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {
+        self.inner.probe_response(now, event)
+    }
+
+    pub(crate) fn reset(&mut self) {
+        self.inner.reset();
+        self.unused = true;
+    }
+
+    pub(crate) fn restart(&mut self, now: f64) {
+        self.inner.restart(now, self.unused);
+        self.unused = true;
+    }
+}

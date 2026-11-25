@@ -9,7 +9,8 @@
 //!
 //! 1. Every `step` delegates to the unit schedule.
 //! 2. If the unit reinforces, that reinforcer is suppressed, the unit
-//!    is reset, and a synthesised `ResponseEvent` tagged
+//!    starts its next cycle at `now` ([`Schedule::restart`]: FI, VI and
+//!    RI time their next interval from there), and a synthesised `ResponseEvent` tagged
 //!    `operandum = "__unit_completion__"` is fed to the overall at
 //!    the same `now`.
 //! 3. If the unit does *not* reinforce, the overall is still stepped
@@ -31,6 +32,7 @@ use alloc::collections::BTreeMap;
 
 use crate::helpers::checks::{check_event, check_time};
 use crate::schedule::Schedule;
+use crate::schedules::tracked::Tracked;
 use crate::types::{MetaValue, Outcome, ResponseEvent};
 use crate::Result;
 
@@ -39,8 +41,8 @@ pub const UNIT_COMPLETION_OPERANDUM: &str = "__unit_completion__";
 
 /// Nested second-order schedule `overall(unit)`.
 pub struct SecondOrder {
-    overall: Box<dyn Schedule>,
-    unit: Box<dyn Schedule>,
+    overall: Tracked,
+    unit: Tracked,
     last_now: Option<f64>,
     unit_completions: u64,
 }
@@ -58,8 +60,8 @@ impl SecondOrder {
     /// Construct a second-order schedule.
     pub fn new(overall: Box<dyn Schedule>, unit: Box<dyn Schedule>) -> Self {
         Self {
-            overall,
-            unit,
+            overall: Tracked::new(overall),
+            unit: Tracked::new(unit),
             last_now: None,
             unit_completions: 0,
         }
@@ -80,7 +82,7 @@ impl Schedule for SecondOrder {
         let unit_outcome = self.unit.step(now, event)?;
 
         let synth_event: Option<ResponseEvent> = if unit_outcome.reinforced {
-            self.unit.reset();
+            self.unit.restart(now);
             self.unit_completions += 1;
             Some(ResponseEvent::on(UNIT_COMPLETION_OPERANDUM, now))
         } else {
@@ -120,6 +122,13 @@ impl Schedule for SecondOrder {
     fn reset(&mut self) {
         self.overall.reset();
         self.unit.reset();
+        self.last_now = None;
+        self.unit_completions = 0;
+    }
+
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.overall.restart(now);
+        self.unit.restart(now);
         self.last_now = None;
         self.unit_completions = 0;
     }

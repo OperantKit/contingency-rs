@@ -106,11 +106,14 @@ class Schedule(Protocol):
 
 ### `restart(now, reinforced)` (Rust)
 
-`Alternative` と `Conjunctive` が、`now` に強化子を出した後に成分へ呼ぶ。
-FI・VI・RI・LimitedHold は次の間隔を `now` から計る (`reinforced` が、その
-step で自分が強化して計り直し済みであることを示すときを除く)。入れ子の
-`Alternative` と `Conjunctive` は自分の成分へ渡す。ほかのスケジュールは
-reset される。
+`Alternative` と `Conjunctive` が `now` に強化子を出した後に成分へ、
+`SecondOrder` が単位の完了のときに単位へ呼ぶ。FI・VI・RI・LimitedHold は
+間隔を `now` から計る。`reinforced` (最後の step で自分が強化した、または
+構築・reset・restart の後に step されていない) なら引き済みの間隔を、そうでなければ次の間隔を
+使う。`Alternative`・`Conjunctive`・`Concurrent`・`Multiple`・`Mixed`・
+`Chained`・`Tandem`・`SecondOrder`・`Overlay`・`Interpolate`・`Timeout`・
+`ResponseCost` は構築直後の状態に戻り、自分の成分へ渡す。ほかのスケジュール
+は reset される。
 
 ## 値オブジェクト
 
