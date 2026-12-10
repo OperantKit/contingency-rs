@@ -48,6 +48,7 @@ Rust ランタイムは、`ScheduleBuilder` か schedule spec で組んだ
 | `src/contingency/schedules/ratio.py` | `src/schedules/ratio.rs` | `FR`, `VR`, `RR`, `CRF` (ファクトリ)。 |
 | `src/contingency/schedules/interval.py` | `src/schedules/interval.rs` | `FI`, `VI`, `RI`, `LimitedHold`。 |
 | `src/contingency/schedules/time_based.py` | `src/schedules/time_based.rs` | `FT`, `VT`, `RT`, `EXT`。 |
+| `src/contingency/schedules/delta_p.py` | `src/schedules/delta_p.rs` | `DeltaP`。 |
 | `src/contingency/schedules/differential.py` | `src/schedules/differential.rs` | `DRO`, `DRL`, `DRH`。Python の文字列リテラルを `DroMode` enum に置換。 |
 | `src/contingency/schedules/sequence.py` | `src/schedules/sequence.rs` | `Multiple`, `Chained`, `Tandem`。 |
 | `src/contingency/schedules/concurrent.py` | `src/schedules/concurrent.rs` | `Concurrent`。`cod_directional: IndexMap<(String, String), f64>` および成分形式の `punish: IndexMap<String, Box<dyn Schedule>>` を持つ。 |
@@ -114,6 +115,7 @@ Rust 専用ファイルは binding glue または共通ユーティリティ。
 | `FR`, `VR`, `RR`, `CRF` | `schedules::{FR, VR, RR, crf}` |
 | `FI`, `VI`, `RI`, `LimitedHold` | `schedules::{FI, VI, RI, LimitedHold}` |
 | `FT`, `VT`, `RT`, `EXT` | `schedules::{FT, VT, RT, EXT}` |
+| `DeltaP` | `schedules::DeltaP` |
 | `DRO`, `DRL`, `DRH` | `schedules::{DRO, DRL, DRH}` (+ `DroMode`) |
 | `Multiple`, `Chained`, `Tandem` | `schedules::{Multiple, Chained, Tandem}` |
 | `Alternative`, `Concurrent` | `schedules::{Alternative, Concurrent}` |

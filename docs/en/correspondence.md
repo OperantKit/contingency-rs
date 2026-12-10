@@ -48,6 +48,7 @@ chronological; full provenance lives in `git log`.
 | `src/contingency/schedules/ratio.py` | `src/schedules/ratio.rs` | `FR`, `VR`, `RR`, `CRF` (factory). |
 | `src/contingency/schedules/interval.py` | `src/schedules/interval.rs` | `FI`, `VI`, `RI`, `LimitedHold`. |
 | `src/contingency/schedules/time_based.py` | `src/schedules/time_based.rs` | `FT`, `VT`, `RT`, `EXT`. |
+| `src/contingency/schedules/delta_p.py` | `src/schedules/delta_p.rs` | `DeltaP`. |
 | `src/contingency/schedules/differential.py` | `src/schedules/differential.rs` | `DRO`, `DRL`, `DRH`. `DroMode` enum replaces Python's string literal. |
 | `src/contingency/schedules/sequence.py` | `src/schedules/sequence.rs` | `Multiple`, `Chained`, `Tandem`. |
 | `src/contingency/schedules/concurrent.py` | `src/schedules/concurrent.rs` | `Concurrent`, with `cod_directional: IndexMap<(String, String), f64>` and component-form `punish: IndexMap<String, Box<dyn Schedule>>`. |
@@ -114,6 +115,7 @@ files are binding glue or shared utilities. The `bridge/` package
 | `FR`, `VR`, `RR`, `CRF` | `schedules::{FR, VR, RR, crf}` |
 | `FI`, `VI`, `RI`, `LimitedHold` | `schedules::{FI, VI, RI, LimitedHold}` |
 | `FT`, `VT`, `RT`, `EXT` | `schedules::{FT, VT, RT, EXT}` |
+| `DeltaP` | `schedules::DeltaP` |
 | `DRO`, `DRL`, `DRH` | `schedules::{DRO, DRL, DRH}` (+ `DroMode`) |
 | `Multiple`, `Chained`, `Tandem` | `schedules::{Multiple, Chained, Tandem}` |
 | `Alternative`, `Concurrent` | `schedules::{Alternative, Concurrent}` |

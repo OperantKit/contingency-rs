@@ -192,6 +192,10 @@ fn sample_specs() -> Vec<Value> {
             json!({"mean_interval": 2.0, "n_intervals": 6, "seed": 4}),
         ),
         ("RT", json!({"mean_interval": 2.0, "seed": 5})),
+        (
+            "DeltaP",
+            json!({"interval": 1.0, "p_r": 0.5, "p_nor": 0.1, "seed": 5}),
+        ),
         ("LimitedHold", json!({"inner": fi2, "hold": 1.0})),
         (
             "Timeout",

@@ -57,7 +57,7 @@ fn main() -> contingency::Result<()> {
 
 | Area | Contents |
 |---|---|
-| Simple schedules | FR, VR, RR, CRF, FI, VI, RI, FT, VT, RT, EXT, limited hold |
+| Simple schedules | FR, VR, RR, CRF, FI, VI, RI, FT, VT, RT, EXT, limited hold, response-reinforcer contingency (DeltaP) |
 | Compound schedules | Concurrent (with COD, fixed-ratio changeover, direction-specific COD, punishment per operandum, of every changeover, or per changeover direction), Multiple, Mixed, Chained, Tandem, Alternative, Conjunctive, Interpolate, Overlay, second-order |
 | Differential and progressive | DRO (resetting, momentary), DRL, DRH, percentile, Lag (variability), progressive ratio (arithmetic, geometric, Richardson–Roberts), adjusting, interlocking |
 | Other procedures | Timeout, response cost, Sidman avoidance, discriminated avoidance, escape, matching-to-sample (with correction trials), go/no-go |

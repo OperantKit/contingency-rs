@@ -117,6 +117,12 @@ fn every_spec_type_builds_and_steps() {
         json!({"mean_interval": 2.0, "seed": 5}),
         &ticks,
     );
+    smoke(
+        &mut c,
+        "DeltaP",
+        json!({"interval": 1.0, "p_r": 0.5, "p_nor": 0.1, "seed": 5}),
+        &ticks,
+    );
 
     // Wrappers.
     smoke(
@@ -293,14 +299,14 @@ fn every_spec_type_builds_and_steps() {
     smoke(&mut c, "GoNoGo", json!({"seed": 1}), &ticks);
 
     let all: HashSet<&str> = SPEC_TYPES.iter().copied().collect();
-    assert_eq!(SPEC_TYPES.len(), 37);
-    assert_eq!(all.len(), 37, "SPEC_TYPES has duplicates");
+    assert_eq!(SPEC_TYPES.len(), 38);
+    assert_eq!(all.len(), 38, "SPEC_TYPES has duplicates");
     let missing: Vec<_> = SPEC_TYPES.iter().filter(|t| !c.contains(*t)).collect();
     assert!(
         missing.is_empty(),
         "spec types without a build test: {missing:?}"
     );
-    assert_eq!(c.len(), 37);
+    assert_eq!(c.len(), 38);
 }
 
 #[test]

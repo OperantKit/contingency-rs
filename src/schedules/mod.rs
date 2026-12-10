@@ -14,6 +14,9 @@ pub use interval::*;
 pub mod time_based;
 pub use time_based::*;
 
+pub mod delta_p;
+pub use delta_p::*;
+
 mod tracked;
 
 pub mod alternative;

@@ -67,7 +67,7 @@ use serde_json::{Map, Value};
 
 use crate::schedules::{
     arithmetic, crf, geometric, richardson_roberts, AdjustingSchedule, AdjustingTarget,
-    Alternative, Chained, ChangeoverPunish, Concurrent, Conjunctive, Correction,
+    Alternative, Chained, ChangeoverPunish, Concurrent, Conjunctive, Correction, DeltaP,
     DiscriminatedAvoidance, DroMode, Escape, GoNoGo, InterlockingSchedule, Interpolate, Lag,
     LimitedHold, MatchingToSample, Mixed, Multiple, Overlay, Percentile, PercentileDirection,
     PercentileTarget, ProgressiveRatio, ResponseCost, SecondOrder, Sidman, Tandem, Timeout,
@@ -81,7 +81,7 @@ const CHANGEOVER_FORMS_CONFLICT: &str =
 /// Every `type` tag that [`from_spec`] accepts, in the order of the
 /// spec tables (atomic, wrappers, differential, compound, progressive
 /// and adjusting, aversive, trial-based).
-pub const SPEC_TYPES: [&str; 37] = [
+pub const SPEC_TYPES: [&str; 38] = [
     "FR",
     "CRF",
     "EXT",
@@ -93,6 +93,7 @@ pub const SPEC_TYPES: [&str; 37] = [
     "FT",
     "VT",
     "RT",
+    "DeltaP",
     "LimitedHold",
     "Timeout",
     "ResponseCost",
@@ -191,6 +192,12 @@ fn build_leaf(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
             p.opt_u64("seed")?,
         )?),
         "RT" => Box::new(RT::new(p.req_f64("mean_interval")?, p.opt_u64("seed")?)?),
+        "DeltaP" => Box::new(DeltaP::new(
+            p.req_f64("interval")?,
+            p.req_f64("p_r")?,
+            p.req_f64("p_nor")?,
+            p.opt_u64("seed")?,
+        )?),
         "LimitedHold" => build_limited_hold(p.req_spec_value("inner")?, p.req_f64("hold")?)?,
         "DRO" => {
             let mode = match p.opt_str("dro_type")?.unwrap_or("resetting") {

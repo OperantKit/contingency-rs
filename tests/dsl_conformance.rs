@@ -137,13 +137,21 @@ fn every_case_matches() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
+/// Spec types that contingency-dsl has no syntax for, so no DSL case can
+/// produce them.
+const WITHOUT_DSL_FORM: [&str; 1] = ["DeltaP"];
+
 #[test]
 fn corpus_covers_every_spec_type() {
     let mut covered = BTreeSet::new();
     for (_, case) in cases() {
         spec_types(case.get("spec").unwrap_or(&Value::Null), &mut covered);
     }
-    let known: BTreeSet<String> = SPEC_TYPES.iter().map(|s| s.to_string()).collect();
+    let known: BTreeSet<String> = SPEC_TYPES
+        .iter()
+        .filter(|t| !WITHOUT_DSL_FORM.contains(t))
+        .map(|s| s.to_string())
+        .collect();
     assert_eq!(covered, known);
 }
 

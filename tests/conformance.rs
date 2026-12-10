@@ -449,6 +449,38 @@ fn atomic_rt_seeded_11() {
     run_fixture("atomic/rt_seeded_11.json");
 }
 
+// DeltaP (Hammond, 1980) draws one `random()` per cycle from `PyRandom`.
+
+#[test]
+fn atomic_delta_p_zero_seed1() {
+    run_fixture("atomic/delta_p_zero_seed1.json");
+}
+
+#[test]
+fn atomic_delta_p_zero_seed7() {
+    run_fixture("atomic/delta_p_zero_seed7.json");
+}
+
+#[test]
+fn atomic_delta_p_pnor0_seed2() {
+    run_fixture("atomic/delta_p_pnor0_seed2.json");
+}
+
+#[test]
+fn atomic_delta_p_boundary_seed3() {
+    run_fixture("atomic/delta_p_boundary_seed3.json");
+}
+
+#[test]
+fn atomic_delta_p_late_step_seed4() {
+    run_fixture("atomic/delta_p_late_step_seed4.json");
+}
+
+#[test]
+fn atomic_delta_p_negative_seed_2p40() {
+    run_fixture("atomic/delta_p_negative_seed_2p40.json");
+}
+
 #[test]
 fn trial_mts_n2_seed7() {
     run_fixture("trial/mts_n2_seed7.json");
