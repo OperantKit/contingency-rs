@@ -12,7 +12,7 @@ Notes for AI coding agents are in [AGENTS.md](AGENTS.md).
 
 ## Installation
 
-The crate (named `contingency`) is not on crates.io. Add it to your `Cargo.toml` as a git dependency; `indexmap` is needed to key the components of a concurrent schedule:
+The crate (named `contingency`) is not on crates.io. Add it to your `Cargo.toml` as a git dependency; `indexmap` is needed to key the components of a concurrent schedule. Building it needs Rust 1.85 or newer; older toolchains stop while reading the manifest of a dependency.
 
 ```toml
 [dependencies]

@@ -12,7 +12,7 @@ AI のコーディングエージェント向けの案内は [AGENTS.md](AGENTS.
 
 ## インストール
 
-クレート (名前は `contingency`) は crates.io に登録されていません。`Cargo.toml` に git の依存として加えます。並立スケジュールの成分に名前を付けるため `indexmap` も必要です。
+クレート (名前は `contingency`) は crates.io に登録されていません。`Cargo.toml` に git の依存として加えます。並立スケジュールの成分に名前を付けるため `indexmap` も必要です。ビルドには Rust 1.85 以上が要ります。それより古い版では、依存のクレートの manifest を読むところで止まります。
 
 ```toml
 [dependencies]

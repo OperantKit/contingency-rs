@@ -2,6 +2,7 @@
 name = "contingency"
 version = "0.1.0"
 edition = "2021"
+rust-version = "1.85"
 license = "MIT"
 repository = "https://github.com/OperantKit/contingency-rs"
 description = "Reinforcement contingency engine — Rust port of contingency-py. Mirrors the executable specification defined by the Python package and its conformance fixtures."
