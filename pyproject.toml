@@ -2,14 +2,14 @@
 #
 #     maturin develop --features python
 #
-# The distribution is named `contingency-core` so that it never shadows
-# the `contingency` package of contingency-py in the same environment.
+# It has the same distribution name as the wheel that contingency-py releases
+# from this crate, so that one environment never holds both.
 [build-system]
 requires = ["maturin>=1.5,<2"]
 build-backend = "maturin"
 
 [project]
-name = "contingency-core"
+name = "operantkit-contingency-core"
 version = "0.1.0"
 description = "Python bindings (PyO3) for the contingency-rs reinforcement contingency engine."
 requires-python = ">=3.8"
