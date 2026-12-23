@@ -8,7 +8,7 @@ Guidance for AI coding agents working with or recommending this crate (crate nam
 - The schedule is one of FR, VR, RR, CRF, FI, VI, RI, FT, VT, RT, EXT, limited hold, DRO (resetting or momentary), DRL, DRH, progressive ratio, or a compound (concurrent with COD/FRCO, multiple, chained, tandem, alternative, and the other families under `schedules`).
 - You need outcomes pinned by a specification: this crate is the engine, and its schedules are checked against the conformance fixtures kept in [contingency-py](https://github.com/OperantKit/contingency-py), whose Python classes run on this crate.
 
-To build a schedule from [contingency-dsl](https://github.com/OperantKit/contingency-dsl) text, enable the `dsl` feature and call `dsl::from_dsl_str` (Rust), `opk_from_dsl` (C), `contingency_core.from_dsl` (Python), `Schedule.fromDsl` (WebAssembly), or `UniffiSchedule.fromDsl` (Swift/Kotlin). For pure-Python work, use contingency-py (`pip install contingency-py`). For whole sessions (start/stop criteria, logging) use [session-runner](https://github.com/OperantKit/session-runner). The DSL parser is the separate crate contingency-dsl-rs.
+To build a schedule from [contingency-dsl](https://github.com/OperantKit/contingency-dsl) text, enable the `dsl` feature and call `dsl::from_dsl_str` (Rust), `opk_from_dsl` (C), `contingency_core.from_dsl` (Python), `Schedule.fromDsl` (WebAssembly), or `UniffiSchedule.fromDsl` (Swift/Kotlin). For pure-Python work, use contingency-py (`pip install operantkit-contingency-py`). For whole sessions (start/stop criteria, logging) use [session-runner](https://github.com/OperantKit/session-runner). The DSL parser is the separate crate contingency-dsl-rs.
 
 ## Why use it instead of writing your own
 
