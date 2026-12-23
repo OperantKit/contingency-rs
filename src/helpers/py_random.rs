@@ -249,6 +249,42 @@ mod tests {
         }
     }
 
+    // The two `reference_output_*` tests do not go through CPython. Their
+    // expected values are the `genrand_int32()` outputs published by the
+    // authors of MT19937, for the key used in `main` of their `mt19937ar.c`:
+    // <http://www.math.sci.hiroshima-u.ac.jp/m-mat/MT/MT2002/CODES/mt19937ar.out>
+    //
+    // Matsumoto, M., & Nishimura, T. (1998). Mersenne twister: A
+    // 623-dimensionally equidistributed uniform pseudo-random number
+    // generator. ACM Transactions on Modeling and Computer Simulation,
+    // 8(1), 3-30. https://doi.org/10.1145/272991.272995
+    const REFERENCE_KEY: [u32; 4] = [0x123, 0x234, 0x345, 0x456];
+
+    #[test]
+    fn reference_output_first_20() {
+        let mut rng = PyRandom::from_key(&REFERENCE_KEY);
+        let got: Vec<u32> = (0..20).map(|_| rng.genrand_u32()).collect();
+        assert_eq!(
+            got,
+            [
+                1067595299, 955945823, 477289528, 4107218783, 4228976476, 3344332714, 3355579695,
+                227628506, 810200273, 2591290167, 2560260675, 3242736208, 646746669, 1479517882,
+                4245472273, 1143372638, 3863670494, 3221021970, 1773610557, 1138697238
+            ]
+        );
+    }
+
+    #[test]
+    fn reference_output_last_5_of_1000() {
+        // Draws 996-1000 come after the second update of the 624-word state.
+        let mut rng = PyRandom::from_key(&REFERENCE_KEY);
+        let all: Vec<u32> = (0..1000).map(|_| rng.genrand_u32()).collect();
+        assert_eq!(
+            all[995..],
+            [2643151863, 3896204135, 2416995901, 1397735321, 3460025646]
+        );
+    }
+
     #[test]
     fn state_after_seed_matches_cpython() {
         let rng = PyRandom::from_seed(42);
