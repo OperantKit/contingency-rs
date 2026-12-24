@@ -11,10 +11,15 @@
 //!
 //! Both drive two kinds of input: ticks (`step(now, None)`) that advance
 //! the internal clock, and response events evaluated during
-//! response-eligible phases. During ITI and sample presentation responses
-//! are ignored but ticks drive phase transitions.
+//! response-eligible phases. During the ITI, sample presentation and the
+//! retention interval responses are ignored but ticks drive phase
+//! transitions.
 //!
 //! # References
+//!
+//! Berryman, R., Cumming, W. W., & Nevin, J. A. (1963). Acquisition of
+//! delayed matching in the pigeon. *Journal of the Experimental Analysis
+//! of Behavior*, 6(1), 101-107. <https://doi.org/10.1901/jeab.1963.6-101>
 //!
 //! Cumming, W. W., & Berryman, R. (1961). Some data on matching behavior
 //! in the pigeon. *Journal of the Experimental Analysis of Behavior*,
@@ -72,6 +77,7 @@ fn make_rng(seed: Option<u64>) -> PyRandom {
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum MtsPhase {
     Sample,
+    Retention,
     Choice,
     Consequence,
     Iti,
@@ -166,6 +172,16 @@ type Meta = alloc::collections::BTreeMap<String, MetaValue>;
 /// positions, with no draw from the random stream. Probe trials are not
 /// repeated. Outcome meta then also reports `correction_trial`.
 ///
+/// # Delayed matching-to-sample
+///
+/// With [`MatchingToSample::with_retention_interval`] a trial unfolds as
+/// `sample -> retention -> choice -> iti`. The retention interval is the
+/// time from the end of the sample to the onset of the comparisons
+/// (Berryman et al., 1963; White, 1985): neither is on, and responses
+/// have no effect. `sample_duration` stays the time the sample is on.
+/// Blough (1959) instead repeated the sample after a response during the
+/// interval; this schedule does not offer that.
+///
 /// # The procedure of Cumming & Berryman (1961)
 ///
 /// The defaults time the sample, score any response during the choice
@@ -191,6 +207,14 @@ type Meta = alloc::collections::BTreeMap<String, MetaValue>;
 ///
 /// # References
 ///
+/// Berryman, R., Cumming, W. W., & Nevin, J. A. (1963). Acquisition of
+/// delayed matching in the pigeon. *Journal of the Experimental Analysis
+/// of Behavior*, 6(1), 101-107. <https://doi.org/10.1901/jeab.1963.6-101>
+///
+/// Blough, D. S. (1959). Delayed matching in the pigeon. *Journal of the
+/// Experimental Analysis of Behavior*, 2(2), 151-160.
+/// <https://doi.org/10.1901/jeab.1959.2-151>
+///
 /// Cumming, W. W., & Berryman, R. (1961). Some data on matching behavior
 /// in the pigeon. *Journal of the Experimental Analysis of Behavior*,
 /// 4(3), 281-284. <https://doi.org/10.1901/jeab.1961.4-281>
@@ -199,9 +223,14 @@ type Meta = alloc::collections::BTreeMap<String, MetaValue>;
 /// operant: Studies of matching-to-sample and related problems. In
 /// D. I. Mostofsky (Ed.), *Stimulus Generalization* (pp. 284-330).
 /// Stanford University Press.
+///
+/// White, K. G. (1985). Characteristics of forgetting functions in
+/// delayed matching to sample. *Journal of the Experimental Analysis of
+/// Behavior*, 44(1), 15-34. <https://doi.org/10.1901/jeab.1985.44-15>
 pub struct MatchingToSample {
     n_comparisons: u32,
     sample_duration: f64,
+    retention_interval: f64,
     choice_timeout: f64,
     iti: f64,
     consequence: Option<Box<dyn Schedule>>,
@@ -237,6 +266,7 @@ impl core::fmt::Debug for MatchingToSample {
         f.debug_struct("MatchingToSample")
             .field("n_comparisons", &self.n_comparisons)
             .field("sample_duration", &self.sample_duration)
+            .field("retention_interval", &self.retention_interval)
             .field("choice_timeout", &self.choice_timeout)
             .field("iti", &self.iti)
             .field("phase", &self.phase)
@@ -291,6 +321,7 @@ impl MatchingToSample {
         Ok(Self {
             n_comparisons,
             sample_duration: sd,
+            retention_interval: 0.0,
             choice_timeout: ct,
             iti: it,
             consequence,
@@ -327,7 +358,9 @@ impl MatchingToSample {
     ///
     /// Cumming & Berryman (1961, p. 281): a response to the standard on
     /// the center key presents the comparisons, and the standard stays
-    /// on. Requires `sample_duration == 0`.
+    /// on. With a retention interval the response ends the sample and
+    /// starts the interval (Berryman et al., 1963; White, 1985). Requires
+    /// `sample_duration == 0`.
     pub fn with_observing_response(mut self, enabled: bool) -> Result<Self> {
         if enabled && self.sample_duration > 0.0 {
             return Err(ContingencyError::Config(format!(
@@ -336,6 +369,24 @@ impl MatchingToSample {
             )));
         }
         self.observing_response = enabled;
+        self.phase = self.initial_phase();
+        Ok(self)
+    }
+
+    /// Time from the end of the sample to the onset of the comparisons,
+    /// reported as the phase `"retention"`. `0` (the default) presents
+    /// the comparisons at the end of the sample.
+    ///
+    /// Responses during the interval have no effect (Berryman et al.,
+    /// 1963; White, 1985): they do not end the trial, reach the outcome
+    /// schedules or change the interval. A response at the very end of
+    /// the interval falls in the choice. `choice_timeout` counts from the
+    /// onset of the comparisons, and a correction trial has the interval
+    /// too. Without a sample time (`sample_duration == 0`, no observing
+    /// response) the interval starts with the trial. When it is above 0,
+    /// the outcome that scores a trial reports `retention_interval`.
+    pub fn with_retention_interval(mut self, interval: f64) -> Result<Self> {
+        self.retention_interval = require_nonneg("retention_interval", interval)?;
         self.phase = self.initial_phase();
         Ok(self)
     }
@@ -390,6 +441,14 @@ impl MatchingToSample {
     fn initial_phase(&self) -> MtsPhase {
         if self.observing_response || self.sample_duration > 0.0 {
             MtsPhase::Sample
+        } else {
+            self.phase_after_sample()
+        }
+    }
+
+    fn phase_after_sample(&self) -> MtsPhase {
+        if self.retention_interval > 0.0 {
+            MtsPhase::Retention
         } else {
             MtsPhase::Choice
         }
@@ -489,10 +548,17 @@ impl MatchingToSample {
         self.trial_index
     }
 
-    /// Current phase as a string (`"sample"`, `"choice"`, or `"iti"`).
+    /// Retention interval; `0` without one.
+    pub fn retention_interval(&self) -> f64 {
+        self.retention_interval
+    }
+
+    /// Current phase as a string (`"sample"`, `"retention"`, `"choice"`,
+    /// `"consequence"` or `"iti"`).
     pub fn phase(&self) -> &'static str {
         match self.phase {
             MtsPhase::Sample => "sample",
+            MtsPhase::Retention => "retention",
             MtsPhase::Choice => "choice",
             MtsPhase::Consequence => "consequence",
             MtsPhase::Iti => "iti",
@@ -559,6 +625,12 @@ impl MatchingToSample {
         );
         if let Some(lbl) = trial_outcome {
             meta.insert("trial_outcome".into(), MetaValue::Str(lbl.into()));
+            if self.retention_interval > 0.0 {
+                meta.insert(
+                    "retention_interval".into(),
+                    MetaValue::Float(self.retention_interval),
+                );
+            }
         }
         if let (Some(types), Some(i)) = (self.trial_types.as_ref(), self.current_type_index) {
             let tt = &types[i];
@@ -606,6 +678,13 @@ impl MatchingToSample {
             // and comparison positions of the trial it repeats.
             self.correct_operandum = self.pick_correct();
         }
+    }
+
+    /// End the sample at `now`: the retention interval (if any), then
+    /// the choice.
+    fn end_sample(&mut self, now: f64) {
+        self.phase = self.phase_after_sample();
+        self.phase_started = Some(now);
     }
 
     fn enter_choice(&mut self, now: f64) {
@@ -739,7 +818,14 @@ impl Schedule for MatchingToSample {
                     let started = self.phase_started.unwrap();
                     if !self.observing_response && now - started >= self.sample_duration - TIME_TOL
                     {
-                        self.enter_choice(started + self.sample_duration);
+                        self.end_sample(started + self.sample_duration);
+                        progressed = true;
+                    }
+                }
+                MtsPhase::Retention => {
+                    let started = self.phase_started.unwrap();
+                    if now - started >= self.retention_interval - TIME_TOL {
+                        self.enter_choice(started + self.retention_interval);
                         progressed = true;
                     }
                 }
@@ -778,7 +864,7 @@ impl Schedule for MatchingToSample {
 
         match self.phase {
             MtsPhase::Sample if self.observing_response && ev.operandum == "sample" => {
-                self.enter_choice(now);
+                self.end_sample(now);
             }
             MtsPhase::Choice
                 if self.ignore_noncomparison && self.comparison_index(&ev.operandum).is_none() => {}

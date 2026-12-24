@@ -459,6 +459,7 @@ fn build_matching_to_sample(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
                 })?
                 .with_correction(p.opt_correction("correction")?)?
                 .with_observing_response(p.opt_bool("observing_response")?.unwrap_or(false))?
+                .with_retention_interval(p.opt_f64("retention_interval")?.unwrap_or(0.0))?
                 .with_noncomparison_responses_ignored(
                     p.opt_bool("ignore_noncomparison_responses")?
                         .unwrap_or(false),
