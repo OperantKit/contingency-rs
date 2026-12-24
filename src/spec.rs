@@ -421,22 +421,54 @@ fn build_list(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
 fn build_matching_to_sample(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
     let ty = p.ty;
     let schedule: Box<dyn Schedule> = match ty {
-        "MatchingToSample" => Box::new(
-            MatchingToSample::new(
-                p.req_u32("n_comparisons")?,
-                p.opt_f64("sample_duration")?.unwrap_or(0.0),
-                p.opt_f64("choice_timeout")?.unwrap_or(5.0),
-                p.opt_schedule("consequence")?,
-                p.opt_schedule("incorrect")?,
-                p.opt_f64("iti")?.unwrap_or(1.0),
-                p.opt_u64("seed")?,
-            )?
-            .with_trial_types(
-                p.opt_trial_types("trial_types")?,
-                p.opt_trial_types("probe_trial_types")?,
-            )?
-            .with_correction(p.opt_correction("correction")?)?,
-        ),
+        "MatchingToSample" => {
+            // `unlimited_choice: true` keeps the comparisons on until a
+            // choice; it cannot be combined with `choice_timeout`.
+            let unlimited = p.opt_bool("unlimited_choice")?.unwrap_or(false);
+            let choice_timeout = match (unlimited, p.opt_f64("choice_timeout")?) {
+                (true, Some(_)) => {
+                    return Err(config(
+                        "MatchingToSample: unlimited_choice excludes choice_timeout".into(),
+                    ))
+                }
+                (true, None) => f64::INFINITY,
+                (false, ct) => ct.unwrap_or(5.0),
+            };
+            Box::new(
+                MatchingToSample::new(
+                    p.req_u32("n_comparisons")?,
+                    p.opt_f64("sample_duration")?.unwrap_or(0.0),
+                    choice_timeout,
+                    p.opt_schedule("consequence")?,
+                    p.opt_schedule("incorrect")?,
+                    p.opt_f64("iti")?.unwrap_or(1.0),
+                    p.opt_u64("seed")?,
+                )?
+                .with_trial_types(
+                    p.opt_trial_types("trial_types")?,
+                    p.opt_trial_types("probe_trial_types")?,
+                )?
+                .with_shuffled_positions({
+                    let shuffle = p.opt_bool("shuffle_positions")?.unwrap_or(true);
+                    if !shuffle && p.get("trial_types").is_none() {
+                        return Err(config(
+                            "MatchingToSample: shuffle_positions false requires trial_types".into(),
+                        ));
+                    }
+                    shuffle
+                })?
+                .with_correction(p.opt_correction("correction")?)?
+                .with_observing_response(p.opt_bool("observing_response")?.unwrap_or(false))?
+                .with_noncomparison_responses_ignored(
+                    p.opt_bool("ignore_noncomparison_responses")?
+                        .unwrap_or(false),
+                )
+                .with_outcome_durations(
+                    p.opt_f64("consequence_duration")?.unwrap_or(0.0),
+                    p.opt_f64("incorrect_duration")?.unwrap_or(0.0),
+                )?,
+            )
+        }
         _ => return Err(unknown_type(ty)),
     };
     Ok(schedule)

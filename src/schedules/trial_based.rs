@@ -16,6 +16,10 @@
 //!
 //! # References
 //!
+//! Cumming, W. W., & Berryman, R. (1961). Some data on matching behavior
+//! in the pigeon. *Journal of the Experimental Analysis of Behavior*,
+//! 4(3), 281-284. <https://doi.org/10.1901/jeab.1961.4-281>
+//!
 //! Cumming, W. W., & Berryman, R. (1965). The complex discriminated
 //! operant: Studies of matching-to-sample and related problems. In D. I.
 //! Mostofsky (Ed.), *Stimulus Generalization* (pp. 284-330). Stanford
@@ -69,6 +73,7 @@ fn make_rng(seed: Option<u64>) -> PyRandom {
 enum MtsPhase {
     Sample,
     Choice,
+    Consequence,
     Iti,
 }
 
@@ -161,7 +166,34 @@ type Meta = alloc::collections::BTreeMap<String, MetaValue>;
 /// positions, with no draw from the random stream. Probe trials are not
 /// repeated. Outcome meta then also reports `correction_trial`.
 ///
+/// # The procedure of Cumming & Berryman (1961)
+///
+/// The defaults time the sample, score any response during the choice
+/// that is not on the correct comparison as incorrect, end an
+/// unanswered choice after `choice_timeout`, start the ITI at the
+/// choice and shuffle the comparison positions. Cumming & Berryman
+/// (1961, pp. 281-282) differ on each point, and each has a setting:
+///
+/// * the comparisons appear on a response to the sample —
+///   [`MatchingToSample::with_observing_response`];
+/// * with the comparisons lit, a further response to the sample key has
+///   no effect — [`MatchingToSample::with_noncomparison_responses_ignored`];
+/// * 3 s of grain or of blackout, and the 25 s ITI starts at its end —
+///   [`MatchingToSample::with_outcome_durations`];
+/// * the comparisons stay lit until a choice — `choice_timeout =
+///   f64::INFINITY`;
+/// * each of 12 conditions (sample hue, nonmatching hue, side of the
+///   matching key) once per randomized block — trial types listed with
+///   their sides and [`MatchingToSample::with_shuffled_positions`]`(false)`.
+///   Each block is shuffled anew; the original's "randomized each day,
+///   and the randomized block repeated" may instead mean one order
+///   repeated through the session, which this schedule does not offer.
+///
 /// # References
+///
+/// Cumming, W. W., & Berryman, R. (1961). Some data on matching behavior
+/// in the pigeon. *Journal of the Experimental Analysis of Behavior*,
+/// 4(3), 281-284. <https://doi.org/10.1901/jeab.1961.4-281>
 ///
 /// Cumming, W. W., & Berryman, R. (1965). The complex discriminated
 /// operant: Studies of matching-to-sample and related problems. In
@@ -192,6 +224,12 @@ pub struct MatchingToSample {
     repeats_done: u32,
     repeat_next: bool,
     on_correction_trial: bool,
+    observing_response: bool,
+    ignore_noncomparison: bool,
+    consequence_duration: f64,
+    incorrect_duration: f64,
+    shuffle_positions: bool,
+    outcome_duration: f64,
 }
 
 impl core::fmt::Debug for MatchingToSample {
@@ -209,6 +247,12 @@ impl core::fmt::Debug for MatchingToSample {
             .field("current_type_index", &self.current_type_index)
             .field("correction", &self.correction)
             .field("on_correction_trial", &self.on_correction_trial)
+            .field("observing_response", &self.observing_response)
+            .field("ignore_noncomparison", &self.ignore_noncomparison)
+            .field("consequence_duration", &self.consequence_duration)
+            .field("incorrect_duration", &self.incorrect_duration)
+            .field("shuffle_positions", &self.shuffle_positions)
+            .field("outcome_duration", &self.outcome_duration)
             .finish()
     }
 }
@@ -230,7 +274,12 @@ impl MatchingToSample {
             )));
         }
         let sd = require_nonneg("sample_duration", sample_duration)?;
-        let ct = require_positive("choice_timeout", choice_timeout)?;
+        // `f64::INFINITY` keeps the comparisons on until a choice.
+        let ct = if choice_timeout == f64::INFINITY {
+            choice_timeout
+        } else {
+            require_positive("choice_timeout", choice_timeout)?
+        };
         let it = require_nonneg("iti", iti)?;
         let mut rng = make_rng(seed);
         let correct = format!("choice_{}", rng.randbelow(n_comparisons as u64));
@@ -264,7 +313,95 @@ impl MatchingToSample {
             repeats_done: 0,
             repeat_next: false,
             on_correction_trial: false,
+            observing_response: false,
+            ignore_noncomparison: false,
+            consequence_duration: 0.0,
+            incorrect_duration: 0.0,
+            shuffle_positions: true,
+            outcome_duration: 0.0,
         })
+    }
+
+    /// Present the comparisons on a response to the sample (operandum
+    /// `"sample"`) rather than after `sample_duration`.
+    ///
+    /// Cumming & Berryman (1961, p. 281): a response to the standard on
+    /// the center key presents the comparisons, and the standard stays
+    /// on. Requires `sample_duration == 0`.
+    pub fn with_observing_response(mut self, enabled: bool) -> Result<Self> {
+        if enabled && self.sample_duration > 0.0 {
+            return Err(ContingencyError::Config(format!(
+                "observing_response requires sample_duration == 0, got {}",
+                self.sample_duration
+            )));
+        }
+        self.observing_response = enabled;
+        self.phase = self.initial_phase();
+        Ok(self)
+    }
+
+    /// Whether, during the choice, a response to an operandum other than
+    /// `choice_0 ... choice_{N-1}` has no effect (`true`) or ends the
+    /// trial as incorrect (`false`, the default).
+    ///
+    /// Cumming & Berryman (1961, p. 282): with the comparisons lit, a
+    /// further response to the center key had no effect, nor had pecks
+    /// on unlit keys.
+    pub fn with_noncomparison_responses_ignored(mut self, ignored: bool) -> Self {
+        self.ignore_noncomparison = ignored;
+        self
+    }
+
+    /// Durations of the consequence of a correct choice and of an
+    /// incorrect one (a wrong choice or a timeout). The ITI starts when
+    /// the duration ends; responses during it have no effect. Both `0`
+    /// (the default) start the ITI at the choice. Probe trials have no
+    /// consequence and start the ITI at the choice, and so does a correct
+    /// choice the `consequence` schedule does not reinforce (the duration
+    /// is the time of a delivered reinforcer).
+    ///
+    /// Cumming & Berryman (1961, p. 282): 3 s of grain after a matching
+    /// choice, 3 s of blackout after a nonmatching one, and the ITI
+    /// starts at the end of either.
+    pub fn with_outcome_durations(mut self, correct: f64, incorrect: f64) -> Result<Self> {
+        self.consequence_duration = require_nonneg("consequence_duration", correct)?;
+        self.incorrect_duration = require_nonneg("incorrect_duration", incorrect)?;
+        Ok(self)
+    }
+
+    /// Whether the comparisons of a trial type are shuffled over the
+    /// positions on each trial (`true`, the default) or presented in the
+    /// order listed (`false`: `comparisons[0]` on `choice_0`).
+    ///
+    /// With `false`, listing each arrangement as its own trial type
+    /// balances the positions within a block, as the 12 conditions of
+    /// Cumming & Berryman (1961, Table 1) did.
+    pub fn with_shuffled_positions(mut self, shuffle: bool) -> Result<Self> {
+        self.shuffle_positions = shuffle;
+        if self.trial_types.is_some() {
+            // Redraw the first trial from the seed with the new rule.
+            self.rng = make_rng(self.seed);
+            self.clear_block();
+            self.correct_operandum = self.pick_correct();
+        }
+        Ok(self)
+    }
+
+    fn initial_phase(&self) -> MtsPhase {
+        if self.observing_response || self.sample_duration > 0.0 {
+            MtsPhase::Sample
+        } else {
+            MtsPhase::Choice
+        }
+    }
+
+    fn comparison_index(&self, operandum: &str) -> Option<u32> {
+        let suffix = operandum.strip_prefix("choice_")?;
+        if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+            return None;
+        }
+        let idx: u32 = suffix.parse().ok()?;
+        (idx < self.n_comparisons).then_some(idx)
     }
 
     /// Set the correction procedure. `Bounded(0)` is rejected.
@@ -357,6 +494,7 @@ impl MatchingToSample {
         match self.phase {
             MtsPhase::Sample => "sample",
             MtsPhase::Choice => "choice",
+            MtsPhase::Consequence => "consequence",
             MtsPhase::Iti => "iti",
         }
     }
@@ -393,7 +531,9 @@ impl MatchingToSample {
         self.block_pos += 1;
         let tt = &types[type_index];
         let mut positions = tt.comparisons.clone();
-        self.rng.shuffle(&mut positions);
+        if self.shuffle_positions {
+            self.rng.shuffle(&mut positions);
+        }
         // Validation guarantees `correct` is among the comparisons.
         let idx = positions.iter().position(|c| *c == tt.correct).unwrap_or(0);
         self.current_type_index = Some(type_index);
@@ -457,11 +597,7 @@ impl MatchingToSample {
     }
 
     fn begin_trial(&mut self, now: f64) {
-        self.phase = if self.sample_duration > 0.0 {
-            MtsPhase::Sample
-        } else {
-            MtsPhase::Choice
-        };
+        self.phase = self.initial_phase();
         self.phase_started = Some(now);
         self.on_correction_trial = self.repeat_next;
         self.repeat_next = false;
@@ -477,8 +613,21 @@ impl MatchingToSample {
         self.phase_started = Some(now);
     }
 
+    /// End the trial at `now`: the consequence (if it lasts) and then
+    /// the ITI.
     fn enter_iti(&mut self, now: f64, label: &'static str) {
-        self.phase = MtsPhase::Iti;
+        self.outcome_duration = if self.is_probe_trial() {
+            0.0
+        } else if label == "correct" {
+            self.consequence_duration
+        } else {
+            self.incorrect_duration
+        };
+        self.phase = if self.outcome_duration > 0.0 {
+            MtsPhase::Consequence
+        } else {
+            MtsPhase::Iti
+        };
         self.phase_started = Some(now);
         self.pending_outcome_label = Some(label);
         self.settle_correction(label);
@@ -555,6 +704,14 @@ impl MatchingToSample {
             None => Ok(Self::unreinforced(meta)),
             Some(sched) => {
                 let sub = sched.step(now, Some(event))?;
+                if correct && !sub.reinforced && self.phase == MtsPhase::Consequence {
+                    // `consequence_duration` is the time of a delivered
+                    // reinforcer; a correct choice the consequence schedule
+                    // does not reinforce starts the ITI at once.
+                    self.phase = MtsPhase::Iti;
+                    self.outcome_duration = 0.0;
+                    meta.insert("phase".into(), MetaValue::Str(self.phase().into()));
+                }
                 Ok(Outcome {
                     reinforced: sub.reinforced,
                     reinforcer: sub.reinforcer,
@@ -580,7 +737,8 @@ impl Schedule for MatchingToSample {
             match self.phase {
                 MtsPhase::Sample => {
                     let started = self.phase_started.unwrap();
-                    if now - started >= self.sample_duration - TIME_TOL {
+                    if !self.observing_response && now - started >= self.sample_duration - TIME_TOL
+                    {
                         self.enter_choice(started + self.sample_duration);
                         progressed = true;
                     }
@@ -591,6 +749,14 @@ impl Schedule for MatchingToSample {
                         // Timeout scored incorrect.
                         self.enter_iti(started + self.choice_timeout, "incorrect");
                         return self.incorrect_timeout_outcome(now);
+                    }
+                }
+                MtsPhase::Consequence => {
+                    let started = self.phase_started.unwrap();
+                    if now - started >= self.outcome_duration - TIME_TOL {
+                        self.phase = MtsPhase::Iti;
+                        self.phase_started = Some(started + self.outcome_duration);
+                        progressed = true;
                     }
                 }
                 MtsPhase::Iti => {
@@ -610,8 +776,14 @@ impl Schedule for MatchingToSample {
             return Ok(self.phase_only_outcome());
         };
 
-        if matches!(self.phase, MtsPhase::Choice) {
-            return self.handle_choice(now, ev);
+        match self.phase {
+            MtsPhase::Sample if self.observing_response && ev.operandum == "sample" => {
+                self.enter_choice(now);
+            }
+            MtsPhase::Choice
+                if self.ignore_noncomparison && self.comparison_index(&ev.operandum).is_none() => {}
+            MtsPhase::Choice => return self.handle_choice(now, ev),
+            _ => {}
         }
 
         Ok(self.phase_only_outcome())
@@ -640,11 +812,7 @@ impl Schedule for MatchingToSample {
 
     fn reset(&mut self) {
         self.rng = make_rng(self.seed);
-        self.phase = if self.sample_duration > 0.0 {
-            MtsPhase::Sample
-        } else {
-            MtsPhase::Choice
-        };
+        self.phase = self.initial_phase();
         self.phase_started = None;
         self.trial_index = 0;
         self.clear_block();
