@@ -42,6 +42,11 @@
 //!   `std` feature; a build without `std` reads an object's keys in
 //!   ascending order.
 //!
+//! * `ProbabilisticReversal` takes `iti` and optionally the other fields
+//!   of [`ReversalConfig`] under their names, except that the omission
+//!   rule is the boolean `omission_resets_count` (default `false`,
+//!   [`OmissionRule::KeepCount`]).
+//!
 //! Every malformed spec — unknown type, missing or mistyped parameter —
 //! returns [`ContingencyError::Config`]; parameter values that the
 //! schedule constructors reject surface their own `Config` error.
@@ -73,6 +78,7 @@ use crate::schedules::{
     PercentileTarget, ProgressiveRatio, ResponseCost, SecondOrder, Sidman, Tandem, Timeout,
     TrialType, DRH, DRL, DRO, EXT, FI, FR, FT, RI, RR, RT, VI, VR, VT,
 };
+use crate::schedules::{OmissionRule, ProbabilisticReversal, ReversalConfig};
 use crate::{ContingencyError, Result, Schedule};
 
 const CHANGEOVER_FORMS_CONFLICT: &str =
@@ -81,7 +87,7 @@ const CHANGEOVER_FORMS_CONFLICT: &str =
 /// Every `type` tag that [`from_spec`] accepts, in the order of the
 /// spec tables (atomic, wrappers, differential, compound, progressive
 /// and adjusting, aversive, trial-based).
-pub const SPEC_TYPES: [&str; 38] = [
+pub const SPEC_TYPES: [&str; 39] = [
     "FR",
     "CRF",
     "EXT",
@@ -120,6 +126,7 @@ pub const SPEC_TYPES: [&str; 38] = [
     "Escape",
     "MatchingToSample",
     "GoNoGo",
+    "ProbabilisticReversal",
 ];
 
 /// Build a boxed [`Schedule`] from a schedule spec
@@ -283,6 +290,7 @@ fn build_leaf(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
             p.req_f64("iti")?,
             p.opt_f64("shock_magnitude")?.unwrap_or(1.0),
         )?),
+        "ProbabilisticReversal" => Box::new(ProbabilisticReversal::new(p.req_reversal_config()?)?),
         _ => return Err(unknown_type(ty)),
     };
     Ok(schedule)
@@ -846,6 +854,38 @@ impl<'a> Params<'a> {
             out.insert(pair, nested(self.ty, key, sspec)?);
         }
         Ok(out)
+    }
+
+    /// The parameters of `ProbabilisticReversal`; only `iti` is required.
+    fn req_reversal_config(&self) -> Result<ReversalConfig> {
+        let default = ReversalConfig::default();
+        let initial_high = match self.opt_u64("initial_high")? {
+            None => None,
+            Some(side @ (0 | 1)) => Some(side as u8),
+            Some(other) => return Err(self.bad_value("initial_high", &other.to_string())),
+        };
+        let omission_rule = if self.opt_bool("omission_resets_count")?.unwrap_or(false) {
+            OmissionRule::ResetCount
+        } else {
+            OmissionRule::KeepCount
+        };
+        Ok(ReversalConfig {
+            high_probability: self
+                .opt_f64("high_probability")?
+                .unwrap_or(default.high_probability),
+            low_probability: self
+                .opt_f64("low_probability")?
+                .unwrap_or(default.low_probability),
+            criterion: self.opt_u32("criterion")?.unwrap_or(default.criterion),
+            max_reversals: self.opt_u32("max_reversals")?,
+            iti: self.req_f64("iti")?,
+            choice_timeout: self.opt_f64("choice_timeout")?,
+            nonreinforcement_timeout: self.opt_f64("nonreinforcement_timeout")?.unwrap_or(0.0),
+            omission_timeout: self.opt_f64("omission_timeout")?.unwrap_or(0.0),
+            omission_rule,
+            initial_high,
+            seed: self.opt_u64("seed")?,
+        })
     }
 
     fn opt_object(&self, key: &str) -> Result<Option<&'a Map<String, Value>>> {

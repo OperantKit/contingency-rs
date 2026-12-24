@@ -126,6 +126,7 @@ Rust 専用ファイルは binding glue または共通ユーティリティ。
 | `ProgressiveRatio` + `arithmetic` / `geometric` / `richardson_roberts` | `schedules::ProgressiveRatio` + 3 つの自由関数 (`Box<dyn StepFn>` を返す) |
 | `Sidman`, `DiscriminatedAvoidance`, `Escape` | `schedules::{Sidman, DiscriminatedAvoidance, Escape}` |
 | `MatchingToSample`, `GoNoGo` | `schedules::{MatchingToSample, GoNoGo}` |
+| `ProbabilisticReversal` | `schedules::ProbabilisticReversal` (+ `ReversalConfig`・`OmissionRule`) |
 | `TrialType` (frozen dataclass。`comparisons: tuple[str, ...]`) | `schedules::TrialType` (`comparisons: Vec<String>`。`MatchingToSample::with_trial_types` で設定) |
 
 ### 2.3 DSL ブリッジ
@@ -215,8 +216,9 @@ unit 構造体上の `pub fn` 群として実装され、シード/検証付き�
 | Escape | `Escape` | ↑ | ↑ | |
 | MatchingToSample | `MatchingToSample` | `test_trial_based.py` (35) | `schedules::trial_based::tests` | |
 | GoNoGo | `GoNoGo` | ↑ | ↑ | |
+| ProbabilisticReversal | `ProbabilisticReversal` | `test_probabilistic_reversal.py` | `tests/probabilistic_reversal.rs` | |
 
-スケジュール family の合計：**31**。Rust は **31 / 31** をすべて
+スケジュール family の合計：**32**。Rust は **32 / 32** をすべて
 ファーストクラス型としてカバー。追加の Rust カバレッジ：
 `tests/properties.rs` (proptest 13 ケース)、
 `tests/conformance.rs` (全 fixture を strict、ignored なし)。

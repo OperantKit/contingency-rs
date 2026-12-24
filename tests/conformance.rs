@@ -521,6 +521,16 @@ fn trial_gonogo_p05_seed1() {
     run_fixture("trial/gonogo_p05_seed1.json");
 }
 
+#[test]
+fn trial_reversal_certain_criterion3() {
+    run_fixture("trial/reversal_certain_criterion3.json");
+}
+
+#[test]
+fn trial_reversal_p80_criterion8_seed5() {
+    run_fixture("trial/reversal_p80_criterion8_seed5.json");
+}
+
 // -----------------------------------------------------------------------------
 // Completeness guard — no fixture may go un-replayed
 // -----------------------------------------------------------------------------

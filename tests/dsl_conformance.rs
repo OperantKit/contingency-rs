@@ -137,9 +137,10 @@ fn every_case_matches() {
     assert!(failures.is_empty(), "{}", failures.join("\n"));
 }
 
-/// Spec types that contingency-dsl has no syntax for, so no DSL case can
-/// produce them.
-const WITHOUT_DSL_FORM: [&str; 1] = ["DeltaP"];
+/// Spec types that no case of the corpus produces: contingency-dsl has no
+/// syntax for DeltaP, and the corpus has no case for
+/// ProbabilisticReversal.
+const WITHOUT_DSL_FORM: [&str; 2] = ["DeltaP", "ProbabilisticReversal"];
 
 #[test]
 fn corpus_covers_every_spec_type() {

@@ -149,8 +149,8 @@ def test_from_dsl_rejects_text_with_value_error(source: str) -> None:
 
 
 def test_spec_types_lists_every_type() -> None:
-    assert len(cc.SPEC_TYPES) == 38
-    assert len(set(cc.SPEC_TYPES)) == 38
+    assert len(cc.SPEC_TYPES) == 39
+    assert len(set(cc.SPEC_TYPES)) == 39
     assert "Concurrent" in cc.SPEC_TYPES
 
 

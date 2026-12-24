@@ -126,6 +126,7 @@ files are binding glue or shared utilities. The `bridge/` package
 | `ProgressiveRatio` + `arithmetic` / `geometric` / `richardson_roberts` | `schedules::ProgressiveRatio` + 3 free fns returning `Box<dyn StepFn>` |
 | `Sidman`, `DiscriminatedAvoidance`, `Escape` | `schedules::{Sidman, DiscriminatedAvoidance, Escape}` |
 | `MatchingToSample`, `GoNoGo` | `schedules::{MatchingToSample, GoNoGo}` |
+| `ProbabilisticReversal` | `schedules::ProbabilisticReversal` (+ `ReversalConfig`, `OmissionRule`) |
 | `TrialType` (frozen dataclass; `comparisons: tuple[str, ...]`) | `schedules::TrialType` (`comparisons: Vec<String>`; set via `MatchingToSample::with_trial_types`) |
 
 ### 2.3 DSL bridge
@@ -218,8 +219,9 @@ methods in the corresponding `test_*.py` file. The conformance corpus
 | Escape | `Escape` | ↑ | ↑ | |
 | MatchingToSample | `MatchingToSample` | `test_trial_based.py` (35) | `schedules::trial_based::tests` | |
 | GoNoGo | `GoNoGo` | ↑ | ↑ | |
+| ProbabilisticReversal | `ProbabilisticReversal` | `test_probabilistic_reversal.py` | `tests/probabilistic_reversal.rs` | |
 
-Schedule families: **31 total**. Rust covers **31 / 31** as first-class
+Schedule families: **32 total**. Rust covers **32 / 32** as first-class
 types. Additional Rust coverage: `tests/properties.rs` (13 proptest
 cases), `tests/conformance.rs` (all fixtures strict, none ignored).
 

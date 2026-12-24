@@ -49,6 +49,9 @@ pub use interlocking::*;
 pub mod second_order;
 pub use second_order::*;
 
+pub mod reversal;
+pub use reversal::*;
+
 pub mod percentile;
 pub use percentile::*;
 

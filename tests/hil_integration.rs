@@ -258,6 +258,7 @@ fn sample_specs() -> Vec<Value> {
         ("Escape", json!({"trial_duration": 2.0, "iti": 1.0})),
         ("MatchingToSample", json!({"n_comparisons": 2, "seed": 7})),
         ("GoNoGo", json!({"seed": 1})),
+        ("ProbabilisticReversal", json!({"iti": 1.0, "seed": 1})),
     ];
     params
         .into_iter()

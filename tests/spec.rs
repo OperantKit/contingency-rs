@@ -297,16 +297,22 @@ fn every_spec_type_builds_and_steps() {
         &ticks,
     );
     smoke(&mut c, "GoNoGo", json!({"seed": 1}), &ticks);
+    smoke(
+        &mut c,
+        "ProbabilisticReversal",
+        json!({"iti": 1.0, "seed": 1}),
+        &ticks,
+    );
 
     let all: HashSet<&str> = SPEC_TYPES.iter().copied().collect();
-    assert_eq!(SPEC_TYPES.len(), 38);
-    assert_eq!(all.len(), 38, "SPEC_TYPES has duplicates");
+    assert_eq!(SPEC_TYPES.len(), 39);
+    assert_eq!(all.len(), 39, "SPEC_TYPES has duplicates");
     let missing: Vec<_> = SPEC_TYPES.iter().filter(|t| !c.contains(*t)).collect();
     assert!(
         missing.is_empty(),
         "spec types without a build test: {missing:?}"
     );
-    assert_eq!(c.len(), 38);
+    assert_eq!(c.len(), 39);
 }
 
 #[test]
