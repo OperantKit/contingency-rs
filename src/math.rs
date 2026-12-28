@@ -6,6 +6,7 @@
 
 #[cfg(not(feature = "std"))]
 pub(crate) trait FloatExt {
+    fn exp(self) -> f64;
     fn ln(self) -> f64;
     fn round(self) -> f64;
     fn floor(self) -> f64;
@@ -15,6 +16,10 @@ pub(crate) trait FloatExt {
 
 #[cfg(not(feature = "std"))]
 impl FloatExt for f64 {
+    #[inline]
+    fn exp(self) -> f64 {
+        libm::exp(self)
+    }
     #[inline]
     fn ln(self) -> f64 {
         libm::log(self)
