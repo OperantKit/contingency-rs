@@ -8,9 +8,6 @@ Hodos, W. (1961). Progressive ratio as a measure of reward strength.
 *Science*, 134(3483), 943-944.
 https://doi.org/10.1126/science.134.3483.943
 
-Hursh, S. R. (1980). Economic concepts for the analysis of behavior.
-*JEAB*, 34(2), 219-238. https://doi.org/10.1901/jeab.1980.34-219
-
 Richardson, N. R., & Roberts, D. C. S. (1996). Progressive ratio
 schedules in drug self-administration studies in rats: A method to
 evaluate reinforcing efficacy. *Journal of Neuroscience Methods*,
@@ -41,20 +38,24 @@ r_n = step_fn(n)  ここで r_n >= 1（正整数）
 
 ### Richardson-Roberts (`richardson_roberts()`)
 
-ハードコードされた 30 要素列 (インデックス 0..29):
+n 番目（0 始まり）の強化子の要求数は Richardson and Roberts (1996,
+p. 4) の式で決まる。`j = n + 1` は注入の番号:
 
 ```
-1, 2, 4, 6, 9, 12, 16, 20, 25, 32, 40, 50, 62, 77, 95, 118,
-145, 178, 219, 268, 328, 402, 492, 603, 737, 901, 1102, 1347,
-1647, 2012
+r_n = round(5 * e^(0.2 * j) - 5)
 ```
 
-インデックス 29 を超えると、最後の 2 値の比 (`2012 / 1647 ≈
-1.2217`) を用いて幾何的に外挿する:
+最初の 24 値は同じ頁に印刷された列と一致する:
 
 ```
-r_n = max(1, round(2012 * (2012/1647) ** (n - 29)))  (n >= 30 で)
+1, 2, 4, 6, 9, 12, 15, 20, 25, 32, 40, 50, 62, 77, 95, 118,
+145, 178, 219, 268, 328, 402, 492, 603
 ```
+
+それより先も同じ式で決まる（`737, 901, 1102, 1347, 1646, 2012,
+2459, 3004, ...`）。要求数は `u32` で持つ。`2^32 - 1` 以上になる値
+（`n = 102` から）は contingency-py・contingency-rs とも `2^32 - 1` で
+頭打ちにする。
 
 ## 状態変数
 

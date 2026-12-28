@@ -8,9 +8,6 @@ Hodos, W. (1961). Progressive ratio as a measure of reward strength.
 *Science*, 134(3483), 943-944.
 https://doi.org/10.1126/science.134.3483.943
 
-Hursh, S. R. (1980). Economic concepts for the analysis of behavior.
-*JEAB*, 34(2), 219-238. https://doi.org/10.1901/jeab.1980.34-219
-
 Richardson, N. R., & Roberts, D. C. S. (1996). Progressive ratio
 schedules in drug self-administration studies in rats: A method to
 evaluate reinforcing efficacy. *Journal of Neuroscience Methods*,
@@ -42,20 +39,25 @@ Constraints: `start >= 1`, `ratio > 1.0`.
 
 ### Richardson-Roberts (`richardson_roberts()`)
 
-Hardcoded 30-element series (indices 0..29):
+The requirement for the n-th reinforcer (0-based) is the equation of
+Richardson and Roberts (1996, p. 4), with `j = n + 1` the injection
+number:
 
 ```
-1, 2, 4, 6, 9, 12, 16, 20, 25, 32, 40, 50, 62, 77, 95, 118,
-145, 178, 219, 268, 328, 402, 492, 603, 737, 901, 1102, 1347,
-1647, 2012
+r_n = round(5 * e^(0.2 * j) - 5)
 ```
 
-Beyond index 29, the series extrapolates geometrically using the
-ratio between the last two values (`2012 / 1647 ≈ 1.2217`):
+The first 24 values are the series printed there:
 
 ```
-r_n = max(1, round(2012 * (2012/1647) ** (n - 29)))  for n >= 30
+1, 2, 4, 6, 9, 12, 15, 20, 25, 32, 40, 50, 62, 77, 95, 118,
+145, 178, 219, 268, 328, 402, 492, 603
 ```
+
+Later values follow the same equation (`737, 901, 1102, 1347, 1646,
+2012, 2459, 3004, ...`). The requirement is held as `u32`: a value at
+or above `2^32 - 1` (from `n = 102`) saturates to `2^32 - 1`, in both
+contingency-py and contingency-rs.
 
 ## State variables
 

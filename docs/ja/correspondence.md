@@ -199,7 +199,7 @@ unit 構造体上の `pub fn` 群として実装され、シード/検証付き�
 | Tandem | `Tandem` | ↑ | `Tandem` | ↑ |
 | Concurrent | `Concurrent` | `test_concurrent.py` (62) | `Concurrent` | `schedules/concurrent.rs` (45) |
 | Alternative | `Alternative` | `test_alternative.py` (22) | `Alternative` | `schedules/alternative.rs` (27) |
-| ProgressiveRatio | `ProgressiveRatio` + 3 step-fn ファクトリ | `test_progressive.py` (52) | 同 | `schedules/progressive.rs` (33) |
+| ProgressiveRatio | `ProgressiveRatio` + 3 step-fn ファクトリ | `test_progressive.py` (53) | 同 | `schedules/progressive.rs` (35) |
 | Timeout | `Timeout` | `test_timeout.py` (15) | `Timeout` | `schedules/timeout.rs` (6) |
 | ResponseCost | `ResponseCost` | `test_response_cost.py` (18) | `ResponseCost` | `schedules/response_cost.rs` (8) |
 | AdjustingSchedule | `AdjustingSchedule` | `test_adjusting.py` (37) | `AdjustingSchedule` | `schedules/adjusting.rs` (9) |

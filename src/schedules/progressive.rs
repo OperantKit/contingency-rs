@@ -17,21 +17,15 @@
 //!   (Hodos, 1961, used the simplest arithmetic form).
 //! * [`geometric`] — multiplicative progression
 //!   `r_n = round(start * ratio.powi(n))`.
-//! * [`richardson_roberts`] — the 30-term Richardson-Roberts series
-//!   popularised for drug self-administration (Richardson & Roberts,
-//!   1996, Table 2), inspired by Hursh's (1980) demand-curve analyses.
-//!   Values beyond index 29 are extrapolated geometrically using the
-//!   final observed step ratio.
+//! * [`richardson_roberts`] — the Richardson-Roberts series used in
+//!   drug self-administration, `r_n = round(5 * e^(0.2 * (n + 1)) - 5)`
+//!   (Richardson & Roberts, 1996, p. 4).
 //!
 //! # References
 //!
 //! Hodos, W. (1961). Progressive ratio as a measure of reward strength.
 //! *Science*, 134(3483), 943-944.
 //! <https://doi.org/10.1126/science.134.3483.943>
-//!
-//! Hursh, S. R. (1980). Economic concepts for the analysis of behavior.
-//! *Journal of the Experimental Analysis of Behavior*, 34(2), 219-238.
-//! <https://doi.org/10.1901/jeab.1980.34-219>
 //!
 //! Richardson, N. R., & Roberts, D. C. S. (1996). Progressive ratio
 //! schedules in drug self-administration studies in rats: A method to
@@ -155,27 +149,15 @@ pub fn geometric(start: u32, ratio: f64) -> Result<Box<dyn StepFn>> {
 // Richardson-Roberts (1996) series
 // ---------------------------------------------------------------------------
 
-/// Richardson & Roberts (1996) series, Table 2 — 30 hardcoded values.
-const RICHARDSON_ROBERTS_SERIES: [u32; 30] = [
-    1, 2, 4, 6, 9, 12, 16, 20, 25, 32, 40, 50, 62, 77, 95, 118, 145, 178, 219, 268, 328, 402, 492,
-    603, 737, 901, 1102, 1347, 1647, 2012,
-];
-
 struct RichardsonRoberts;
 
 impl StepFn for RichardsonRoberts {
     fn at(&self, n: usize) -> u32 {
-        let series = &RICHARDSON_ROBERTS_SERIES;
-        if n < series.len() {
-            return series[n];
-        }
-        // Geometric extrapolation from the last tabulated value, using
-        // the final observed step ratio (2012 / 1647 ≈ 1.2217).
-        let last = series[series.len() - 1] as f64;
-        let penult = series[series.len() - 2] as f64;
-        let ratio = last / penult;
-        let exponent = (n - (series.len() - 1)) as i32;
-        let value = (last * ratio.powi(exponent)).round();
+        // Richardson & Roberts (1996, p. 4): the requirement for injection
+        // number j (1-based) is 5 * e^(0.2 * j) - 5, rounded to the nearest
+        // integer. Index n is injection j = n + 1.
+        let j = n as f64 + 1.0;
+        let value = (5.0 * (0.2 * j).exp() - 5.0).round();
         if !value.is_finite() || value >= u32::MAX as f64 {
             return u32::MAX;
         }
@@ -183,24 +165,21 @@ impl StepFn for RichardsonRoberts {
     }
 }
 
-/// Return the canonical Richardson-Roberts progressive-ratio series.
+/// Return the Richardson-Roberts progressive-ratio series.
 ///
-/// Values 0-29 are the canonical series reported by Richardson and
-/// Roberts (1996), derived from Hursh's (1980) demand-curve framework:
-/// `1, 2, 4, 6, 9, 12, 16, 20, 25, 32, 40, 50, 62, 77, 95, 118, 145,
-/// 178, 219, 268, 328, 402, 492, 603, 737, 901, 1102, 1347, 1647,
-/// 2012`.
+/// The requirement for the n-th reinforcer (0-based) is the equation of
+/// Richardson and Roberts (1996, p. 4), with `j = n + 1` the injection
+/// number:
 ///
-/// Beyond index 29 the series is extrapolated geometrically using the
-/// ratio between the final two tabulated values
-/// (`2012 / 1647 ≈ 1.2217`). This keeps the series continuous for long
-/// sessions without fabricating a different growth rule.
+/// `r_n = round(5 * e^(0.2 * j) - 5)`
+///
+/// The first 24 values are the series printed there:
+/// `1, 2, 4, 6, 9, 12, 15, 20, 25, 32, 40, 50, 62, 77, 95, 118, 145,
+/// 178, 219, 268, 328, 402, 492, 603`. Later values follow the same
+/// equation (`737, 901, 1102, 1347, 1646, 2012, 2459, ...`). A value
+/// at or above `u32::MAX` (from `n = 102`) saturates to `u32::MAX`.
 ///
 /// # References
-///
-/// Hursh, S. R. (1980). Economic concepts for the analysis of behavior.
-/// *Journal of the Experimental Analysis of Behavior*, 34(2), 219-238.
-/// <https://doi.org/10.1901/jeab.1980.34-219>
 ///
 /// Richardson, N. R., & Roberts, D. C. S. (1996). Progressive ratio
 /// schedules in drug self-administration studies in rats: A method to
@@ -240,10 +219,6 @@ pub fn richardson_roberts() -> Box<dyn StepFn> {
 /// Hodos, W. (1961). Progressive ratio as a measure of reward strength.
 /// *Science*, 134(3483), 943-944.
 /// <https://doi.org/10.1126/science.134.3483.943>
-///
-/// Hursh, S. R. (1980). Economic concepts for the analysis of behavior.
-/// *Journal of the Experimental Analysis of Behavior*, 34(2), 219-238.
-/// <https://doi.org/10.1901/jeab.1980.34-219>
 ///
 /// Richardson, N. R., & Roberts, D. C. S. (1996). Progressive ratio
 /// schedules in drug self-administration studies in rats: A method to
@@ -469,28 +444,47 @@ mod tests {
         assert_eq!(values, vec![1, 2, 4, 6, 9]);
     }
 
+    /// The series printed by Richardson and Roberts (1996, p. 4), which
+    /// stops at the 24th requirement.
+    const RR_PUBLISHED: [u32; 24] = [
+        1, 2, 4, 6, 9, 12, 15, 20, 25, 32, 40, 50, 62, 77, 95, 118, 145, 178, 219, 268, 328, 402,
+        492, 603,
+    ];
+
+    /// `round(5 * e^(0.2 * j) - 5)` for j = 1..=40, computed independently
+    /// of this module (50-digit decimal arithmetic). No value lies
+    /// within 0.002 of a half.
+    const RR_EQUATION_1_TO_40: [u32; 40] = [
+        1, 2, 4, 6, 9, 12, 15, 20, 25, 32, 40, 50, 62, 77, 95, 118, 145, 178, 219, 268, 328, 402,
+        492, 603, 737, 901, 1102, 1347, 1646, 2012, 2459, 3004, 3670, 4484, 5478, 6692, 8175, 9986,
+        12198, 14900,
+    ];
+
     #[test]
-    fn rr_full_canonical_series() {
+    fn rr_matches_published_series() {
         let fn_ = richardson_roberts();
-        let values: Vec<u32> = (0..30).map(|n| fn_.at(n)).collect();
-        assert_eq!(values, RICHARDSON_ROBERTS_SERIES.to_vec());
+        let values: Vec<u32> = (0..24).map(|n| fn_.at(n)).collect();
+        assert_eq!(values, RR_PUBLISHED.to_vec());
     }
 
     #[test]
-    fn rr_extrapolation_beyond_29() {
+    fn rr_first_40_match_equation() {
         let fn_ = richardson_roberts();
-        let v30 = fn_.at(30);
-        let v31 = fn_.at(31);
-        assert!(v30 > 2012);
-        assert!(v31 > v30);
-        // Expected values: round(2012 * 2012/1647), round(2012 * (2012/1647)^2)
-        let ratio = 2012.0_f64 / 1647.0_f64;
-        assert_eq!(v30, (2012.0 * ratio).round() as u32);
-        assert_eq!(v31, (2012.0 * ratio.powi(2)).round() as u32);
+        let values: Vec<u32> = (0..40).map(|n| fn_.at(n)).collect();
+        assert_eq!(values, RR_EQUATION_1_TO_40.to_vec());
     }
 
     #[test]
-    fn rr_extrapolation_far_index_still_positive_and_monotonic() {
+    fn rr_saturates_at_u32_max() {
+        let fn_ = richardson_roberts();
+        // 5 * e^(0.2 * 103) - 5 > u32::MAX; the requirement saturates.
+        assert!(fn_.at(101) < u32::MAX);
+        assert_eq!(fn_.at(102), u32::MAX);
+        assert_eq!(fn_.at(10_000), u32::MAX);
+    }
+
+    #[test]
+    fn rr_far_index_still_positive_and_monotonic() {
         let fn_ = richardson_roberts();
         for n in [40usize, 60, 100] {
             let value = fn_.at(n);
