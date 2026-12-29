@@ -39,6 +39,14 @@
 //! the responses on one new operandum do not count toward a switch to
 //! another.
 //!
+//! # Reinforcers that fall on the same step
+//!
+//! The components run independently, so several of them can produce a
+//! reinforcer on one step, while an [`Outcome`] carries one. None is
+//! lost: the response's own reinforcer or punisher takes the step, and
+//! the reinforcers the other components produced on their time ticks
+//! are delivered one per step on the following steps, oldest first.
+//!
 //! # Choice analytics NOT in scope
 //!
 //! This schedule handles only reinforcement *gating*. Choice
@@ -127,10 +135,22 @@ fn tracked<K: core::hash::Hash + Eq>(map: IndexMap<K, Box<dyn Schedule>>) -> Ind
 ///
 /// # Priority of the returned outcome
 ///
-/// 1. Event-side reinforcement (not COD-gated).
-/// 2. First tick-side reinforcement in insertion order (never COD-gated).
+/// 1. Event-side reinforcement (not COD-gated), a punisher, or the net
+///    of the two.
+/// 2. The oldest undelivered tick-side reinforcement (never COD-gated);
+///    those of one step are in insertion order.
 /// 3. Event-side un-reinforced outcome, preserving its `meta`.
 /// 4. Empty outcome.
+///
+/// # Reinforcers that fall on the same step
+///
+/// A step delivers at most one reinforcer. A tick-side reinforcer that
+/// does not get its step is kept and delivered by the next step without
+/// an event-side reinforcer or a punisher, with the time of that step.
+/// The component that produced it does not wait: its next cycle has
+/// already started. Stepping again with the same `now` and no event
+/// delivers the next one without advancing the clock. `reset` and
+/// `restart` discard what is still undelivered.
 ///
 /// # Holding reinforcers under COD
 ///
@@ -138,10 +158,9 @@ fn tracked<K: core::hash::Hash + Eq>(map: IndexMap<K, Box<dyn Schedule>>) -> Ind
 /// the response would produce is held and the step returns an
 /// un-reinforced outcome carrying `meta["cod_suppressed"] = true` and
 /// `meta["operandum"]`. The first response on that operandum after the
-/// COD collects the held reinforcer. If another component delivers a
-/// reinforcer on its tick at that step and no punisher fires, that
-/// reinforcer is returned instead, with `meta["cod_suppressed"] = true`
-/// and no `"operandum"` key. How it is held depends on the component:
+/// COD collects the held reinforcer. If a tick-side reinforcer is
+/// delivered on that step, it is returned instead, with
+/// `meta["cod_suppressed"] = true` and no `"operandum"` key. How it is held depends on the component:
 ///
 /// - FR, VR, RR, FI, VI, RI ([`Schedule::probe_response`] returns
 ///   `Some`): the response is first tried on a clone. If the clone
@@ -177,6 +196,8 @@ pub struct Concurrent {
     /// Reinforcers held by the compound (components without a
     /// [`Schedule::probe_response`]), per operandum, oldest first.
     pending: IndexMap<String, VecDeque<Reinforcer>>,
+    /// Reinforced tick-side outcomes not delivered yet, oldest first.
+    deferred: VecDeque<Outcome>,
 }
 
 impl core::fmt::Debug for Concurrent {
@@ -210,6 +231,7 @@ impl core::fmt::Debug for Concurrent {
             .field("consecutive_new_count", &self.consecutive_new_count)
             .field("last_now", &self.last_now)
             .field("pending", &self.pending)
+            .field("deferred", &self.deferred)
             .finish()
     }
 }
@@ -330,6 +352,7 @@ impl Concurrent {
             consecutive_new_count: 0,
             last_now: None,
             pending: IndexMap::default(),
+            deferred: VecDeque::new(),
         })
     }
 
@@ -424,83 +447,58 @@ impl Concurrent {
     /// `operandum`. Called for an ungated response. If the component
     /// reinforced on this response too, that reinforcer joins the back
     /// of the queue, so each response delivers at most one reinforcer.
-    fn deliver_pending(
-        &mut self,
-        operandum: &str,
-        now: f64,
-        outcome: Outcome,
-        from_event: bool,
-    ) -> (Outcome, bool) {
+    fn deliver_pending(&mut self, operandum: &str, now: f64, outcome: Outcome) -> Outcome {
         let Some(queue) = self.pending.get_mut(operandum) else {
-            return (outcome, from_event);
+            return outcome;
         };
-        if from_event && outcome.reinforced {
-            if let Some(r) = outcome.reinforcer {
-                queue.push_back(r);
-            }
-        }
+        queue.extend(outcome.reinforcer);
         let held = queue.pop_front().expect("pending queues are never empty");
         if queue.is_empty() {
             self.pending.shift_remove(operandum);
         }
-        let delivered = Reinforcer {
-            time: now,
-            magnitude: held.magnitude,
-            label: held.label,
-        };
-        (Outcome::reinforced(delivered), true)
+        Outcome::reinforced(Reinforcer { time: now, ..held })
     }
 
-    /// Advance all components. Only `event_operandum` receives
-    /// `event`; the rest receive `None`. Returns the selected outcome,
-    /// a flag indicating whether it originated from the event-matched
-    /// component, and a flag indicating whether that component set up
-    /// a reinforcer which COD is holding back (only when `gated`).
+    /// Advance all components. Only `event_operandum` receives `event`;
+    /// the rest receive `None`, and a reinforcer they produce joins the
+    /// back of `deferred`. Returns the outcome of the event-matched
+    /// component (empty without an event) and a flag indicating whether
+    /// that component set up a reinforcer which COD is holding back
+    /// (only when `gated`).
     fn advance_components(
         &mut self,
         now: f64,
-        event_operandum: Option<&str>,
         event: Option<&ResponseEvent>,
         gated: bool,
-    ) -> Result<(Outcome, bool, bool)> {
-        let mut outcome_for_event: Option<Outcome> = None;
-        let mut tick_outcome: Option<Outcome> = None;
+    ) -> Result<(Outcome, bool)> {
+        // What earlier steps left over is delivered at `now` at the
+        // earliest.
+        for r in self
+            .deferred
+            .iter_mut()
+            .filter_map(|o| o.reinforcer.as_mut())
+        {
+            r.time = now;
+        }
+
+        let mut event_outcome = Outcome::empty();
         let mut held = false;
-
         for (key, component) in self.components.iter_mut() {
-            let is_event_component = match event_operandum {
-                Some(op) => key == op,
-                None => false,
-            };
-            if is_event_component {
-                match event {
-                    Some(ev) if gated => {
-                        let (out, h) = Self::step_gated(component, &mut self.pending, now, ev)?;
-                        outcome_for_event = Some(out);
-                        held = h;
+            match event.filter(|ev| &ev.operandum == key) {
+                Some(ev) if gated => {
+                    (event_outcome, held) =
+                        Self::step_gated(component, &mut self.pending, now, ev)?;
+                }
+                Some(ev) => event_outcome = component.step(now, Some(ev))?,
+                None => {
+                    let out = component.step(now, None)?;
+                    if out.reinforced {
+                        self.deferred.push_back(out);
                     }
-                    _ => outcome_for_event = Some(component.step(now, event)?),
-                }
-            } else {
-                let out = component.step(now, None)?;
-                if tick_outcome.is_none() && out.reinforced {
-                    tick_outcome = Some(out);
                 }
             }
         }
-
-        if let Some(out) = outcome_for_event.as_ref() {
-            if out.reinforced {
-                return Ok((outcome_for_event.unwrap(), true, held));
-            }
-        }
-        if let Some(tick) = tick_outcome {
-            return Ok((tick, false, held));
-        }
-        if let Some(out) = outcome_for_event {
-            return Ok((out, true, held));
-        }
-        Ok((Outcome::empty(), false, held))
+        Ok((event_outcome, held))
     }
 
     /// Resolve the COD to arm for a switch `from_op -> to_op`. Uses
@@ -578,7 +576,7 @@ impl Concurrent {
         }
     }
 
-    /// Forget the changeover bookkeeping and the held reinforcers.
+    /// Forget the changeover bookkeeping and the undelivered reinforcers.
     fn clear_changeover(&mut self) {
         self.last_operandum = None;
         self.switch_time = None;
@@ -587,6 +585,7 @@ impl Concurrent {
         self.consecutive_new_count = 0;
         self.last_now = None;
         self.pending.clear();
+        self.deferred.clear();
     }
 
     /// Is reinforcement on `operandum` currently COD-gated?
@@ -618,9 +617,8 @@ impl Schedule for Concurrent {
 
         let Some(event) = event else {
             // Pure tick: advance every component. A time-based
-            // component may fire; its outcome is returned as-is
-            // because no changeover is involved.
-            let (outcome, _, _) = self.advance_components(now, None, None, false)?;
+            // component may fire; no changeover is involved.
+            self.advance_components(now, None, false)?;
             // Also advance punishment components' clocks on pure ticks.
             if let Some(punish) = self.punish.as_mut() {
                 for p in punish.values_mut() {
@@ -632,7 +630,7 @@ impl Schedule for Concurrent {
                     let _ = p.step(now, None)?;
                 }
             }
-            return Ok(outcome);
+            return Ok(self.deferred.pop_front().unwrap_or_default());
         };
 
         let operandum = event.operandum.clone();
@@ -646,12 +644,11 @@ impl Schedule for Concurrent {
         // Step components; only the matched one sees the event. Under
         // COD, a reinforcer the matched component would deliver is held
         // until the first response after the COD (Herrnstein, 1961).
-        let (outcome, from_event, held) =
-            self.advance_components(now, Some(&operandum), Some(event), gated)?;
-        let (outcome, from_event) = if gated {
-            (outcome, from_event)
+        let (outcome, held) = self.advance_components(now, Some(event), gated)?;
+        let outcome = if gated {
+            outcome
         } else {
-            self.deliver_pending(&operandum, now, outcome, from_event)
+            self.deliver_pending(&operandum, now, outcome)
         };
 
         // Advance punishment schedules; only the matched operandum's
@@ -704,16 +701,15 @@ impl Schedule for Concurrent {
         });
 
         let cod_suppressed = held;
-        let base_fired = outcome.reinforced && from_event;
+        let base_fired = outcome.reinforced;
         let punisher_fired = punish_outcome.is_some();
 
         if cod_suppressed && !punisher_fired {
             // The reinforcer stays held and is not delivered on this
-            // response. A reinforcer another component delivered on its
-            // tick at this step is still returned, with `cod_suppressed`
-            // recording the hold.
-            if outcome.reinforced && !from_event {
-                return Ok(outcome.with_meta("cod_suppressed", MetaValue::Bool(true)));
+            // response. A tick-side reinforcer is still delivered, with
+            // `cod_suppressed` recording the hold.
+            if let Some(tick) = self.deferred.pop_front() {
+                return Ok(tick.with_meta("cod_suppressed", MetaValue::Bool(true)));
             }
             return Ok(Outcome::empty()
                 .with_meta("cod_suppressed", MetaValue::Bool(true))
@@ -783,7 +779,10 @@ impl Schedule for Concurrent {
             return Ok(out);
         }
 
-        Ok(outcome)
+        if base_fired {
+            return Ok(outcome);
+        }
+        Ok(self.deferred.pop_front().unwrap_or(outcome))
     }
 
     fn reset(&mut self) {
@@ -1643,9 +1642,9 @@ mod tests {
     }
 
     #[test]
-    fn punisher_on_hold_step_still_wins_over_tick() {
-        // When a punisher fires on the hold step, the punisher outcome is
-        // returned and the tick reinforcer is not.
+    fn punisher_on_hold_step_defers_the_tick_reinforcer() {
+        // The punisher takes the step; the tick reinforcer is delivered
+        // on the next one.
         let comps = make_ab(
             Box::new(FT::new(5.0).unwrap()),
             Box::new(FI::new(3.0).unwrap()),
@@ -1658,6 +1657,131 @@ mod tests {
         let out = sch.step(5.0, Some(&ev("b", 5.0))).unwrap();
         assert_eq!(out.reinforcer.as_ref().unwrap().label, "SR-");
         assert_eq!(out.meta.get("cod_suppressed"), Some(&MetaValue::Bool(true)));
+        assert_eq!(delivered(&mut sch, 5.1), Some((5.1, "SR+".into())));
+        assert_eq!(delivered(&mut sch, 5.2), None);
+    }
+
+    // --- Reinforcers that fall on the same step ----------------------------
+
+    /// Time and label of the reinforcer a time tick at `t` delivers.
+    fn delivered(sch: &mut Concurrent, t: f64) -> Option<(f64, String)> {
+        let r = sch.step(t, None).unwrap().reinforcer?;
+        Some((r.time, r.label))
+    }
+
+    #[test]
+    fn tick_reinforcers_of_one_step_are_delivered_one_per_step() {
+        let mut m: IndexMap<String, Box<dyn Schedule>> = IndexMap::new();
+        for key in ["a", "b", "c"] {
+            m.insert(key.into(), Box::new(FT::new(5.0).unwrap()));
+        }
+        let mut sch = Concurrent::new(m, 0.0, 0).unwrap();
+        let times: Vec<f64> = [0.0, 5.0, 6.0, 7.0, 8.0, 10.0, 11.0, 12.0, 13.0]
+            .into_iter()
+            .filter(|&t| delivered(&mut sch, t).is_some())
+            .collect();
+        // Each FT 5 keeps its own clock, so the second set is due at 10.
+        assert_eq!(times, [5.0, 6.0, 7.0, 10.0, 11.0, 12.0]);
+    }
+
+    #[test]
+    fn deferred_reinforcer_can_be_collected_at_the_same_time() {
+        let ft = || Box::new(FT::new(5.0).unwrap());
+        let mut sch = Concurrent::new(make_ab(ft(), ft()), 0.0, 0).unwrap();
+        assert_eq!(delivered(&mut sch, 0.0), None);
+        assert!(delivered(&mut sch, 5.0).is_some());
+        assert_eq!(delivered(&mut sch, 5.0), Some((5.0, "SR+".into())));
+        assert_eq!(delivered(&mut sch, 5.0), None);
+    }
+
+    #[test]
+    fn event_reinforcer_goes_first_and_the_tick_reinforcer_waits() {
+        let comps = make_ab(
+            Box::new(FT::new(5.0).unwrap()),
+            Box::new(FR::new(1).unwrap()),
+        );
+        let mut sch = Concurrent::new(comps, 0.0, 0).unwrap();
+        assert_eq!(delivered(&mut sch, 0.0), None);
+        // Reinforced responses at 5 and 6 take their steps.
+        for t in [5.0, 6.0] {
+            let out = sch.step(t, Some(&ev("b", t))).unwrap();
+            assert!(out.reinforced);
+        }
+        assert_eq!(delivered(&mut sch, 6.5), Some((6.5, "SR+".into())));
+        assert_eq!(delivered(&mut sch, 7.0), None);
+    }
+
+    #[test]
+    fn deferred_reinforcer_is_delivered_on_an_unreinforced_response() {
+        let comps = make_ab(
+            Box::new(FT::new(5.0).unwrap()),
+            Box::new(FR::new(2).unwrap()),
+        );
+        let mut sch = Concurrent::new(comps, 0.0, 0).unwrap();
+        assert_eq!(delivered(&mut sch, 0.0), None);
+        let got = reinforced_on(&mut sch, &[(4.0, "b"), (5.0, "b"), (6.0, "b"), (7.0, "b")]);
+        // 5: the ratio; 6: the FT reinforcer due at 5; 7: the next ratio.
+        assert_eq!(got, vec![false, true, true, true]);
+    }
+
+    #[test]
+    fn delivery_after_cod_defers_the_tick_reinforcer() {
+        let comps = make_ab(
+            Box::new(FT::new(7.0).unwrap()),
+            Box::new(FT::new(5.0).unwrap()),
+        );
+        let mut sch = Concurrent::new(comps, 2.0, 0).unwrap();
+        // The FT 5 reinforcer is held at 5.5 and delivered at 7.6, the
+        // step on which FT 7 pays too.
+        let got = reinforced_on(&mut sch, &[(0.0, "a"), (5.5, "b"), (7.6, "b")]);
+        assert_eq!(got, vec![false, false, true]);
+        assert_eq!(delivered(&mut sch, 8.0), Some((8.0, "SR+".into())));
+        assert_eq!(delivered(&mut sch, 9.0), None);
+    }
+
+    #[test]
+    fn deferred_reinforcer_on_a_hold_step_records_the_hold() {
+        let ft = || Box::new(FT::new(5.0).unwrap());
+        let mut m: IndexMap<String, Box<dyn Schedule>> = IndexMap::new();
+        m.insert("a".into(), ft());
+        m.insert("b".into(), Box::new(FR::new(1).unwrap()));
+        m.insert("c".into(), ft());
+        let mut sch = Concurrent::new(m, 2.0, 0).unwrap();
+        sch.step(0.0, Some(&ev("a", 0.0))).unwrap();
+        assert!(delivered(&mut sch, 5.0).is_some());
+        // The switch to b holds the FR 1 reinforcer; c's is delivered.
+        let out = sch.step(5.5, Some(&ev("b", 5.5))).unwrap();
+        assert_eq!(out.reinforcer.as_ref().unwrap().time, 5.5);
+        assert_eq!(out.meta.get("cod_suppressed"), Some(&MetaValue::Bool(true)));
+        assert_eq!(delivered(&mut sch, 6.0), None);
+    }
+
+    #[test]
+    fn net_outcome_of_a_punished_reinforcer_defers_the_tick_reinforcer() {
+        let comps = make_ab(
+            Box::new(FT::new(5.0).unwrap()),
+            Box::new(FR::new(1).unwrap()),
+        );
+        let mut p: IndexMap<String, Box<dyn Schedule>> = IndexMap::new();
+        p.insert("b".into(), Box::new(FR::new(1).unwrap()));
+        let mut sch = Concurrent::with_extensions(comps, 0.0, 0, None, Some(p)).unwrap();
+        assert_eq!(delivered(&mut sch, 0.0), None);
+        let out = sch.step(5.0, Some(&ev("b", 5.0))).unwrap();
+        assert_eq!(out.reinforcer.as_ref().unwrap().label, "SR0");
+        assert_eq!(delivered(&mut sch, 5.1), Some((5.1, "SR+".into())));
+    }
+
+    #[test]
+    fn reset_and_restart_clear_deferred_reinforcers() {
+        let ft = || Box::new(FT::new(5.0).unwrap());
+        let mut sch = Concurrent::new(make_ab(ft(), ft()), 0.0, 0).unwrap();
+        assert_eq!(delivered(&mut sch, 0.0), None);
+        assert!(delivered(&mut sch, 5.0).is_some());
+        sch.reset();
+        assert_eq!(delivered(&mut sch, 0.0), None);
+        assert!(delivered(&mut sch, 5.0).is_some());
+        sch.restart(0.0, true);
+        assert_eq!(delivered(&mut sch, 0.0), None);
     }
 
     #[test]

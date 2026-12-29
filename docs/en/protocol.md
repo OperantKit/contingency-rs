@@ -224,9 +224,9 @@ impl Outcome {
 - `Concurrent`: sets `cod_suppressed: bool` and `operandum: str` when a
   response would have been reinforced but falls inside the COD. The
   reinforcer is held on that operandum and delivered by its first
-  response after the COD. If another component's tick reinforcer is
-  returned on that step, only `cod_suppressed` is set, because the
-  returned reinforcer comes from a different operandum.
+  response after the COD. If a reinforcer another component produced
+  on a tick is returned on that step, only `cod_suppressed` is set, because the
+  returned reinforcer is not the one being held.
 - `Multiple` / `Chained`: sets `current_component: str` to the currently
   active component's stimulus label, and
   `chain_transition: bool` at non-terminal link transitions in

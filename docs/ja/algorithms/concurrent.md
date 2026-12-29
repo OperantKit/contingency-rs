@@ -33,8 +33,27 @@ COD の間に B のコンポーネントが設定した強化子は捨てられ�
 い。COD の間に B を離れても、強化子は B に残る。これは Herrnstein
 (1961) の手続きである。切り替えから 1.5 秒以内の反応は強化され
 ず、設定された強化子は取られるまで残っていた。
-B の強化子を保持した step で別のコンポーネントが時間経過により強化
-子を出し、罰が発火しない場合は、その強化子をそのまま返す。
+この保持は、別のコンポーネントが時間経過で出す強化子には影響しない。
+
+### 同じ step に重なった強化子
+
+コンポーネントは独立に動くので、1 つの step で複数が強化子を出すことが
+ある。一方、`Outcome` が持てる強化子は 1 つである。重なった強化子は
+失われない。
+
+- その反応の強化子、罰、または両者を差し引いた結果が、その step を取る。
+- 別のコンポーネントが時間経過で出した強化子は列に積み、上のどれも
+  無い次の step から、古い順に 1 step に 1 つずつ渡す (同じ step の
+  ものは挿入順)。強化子の時刻は、渡した step の時刻になる。
+- 強化子を出したコンポーネントは受け渡しを待たない。次の周期は、強化
+  子が出る時刻に始まる。
+
+時間を進めずに次の 1 つを受け取りたいときは、同じ `now` でイベント
+なしの step をもう一度呼ぶ。セッションが終わった時点で列に残っていた
+強化子は渡されない。`reset` と `restart` も列を捨てる。外側の
+`Alternative` と `Conjunctive` は、強化子を渡すたびにコンポーネントを
+`restart` する。1 step に 2 つ以上の強化子が出続けると、列は伸び
+続ける。
 
 ### 固定比率切替 (FRCO)
 
@@ -60,6 +79,7 @@ B の強化子を保持した step で別のコンポーネントが時間経過
 | `new_operandum` | str? | 進行中の FRCO 連続の operandum。 |
 | `consecutive_new_count` | int | FRCO 連続中のランニング・カウント。 |
 | `pending` | dict[str, list[Reinforcer]] | 複合側が operandum ごとに保持する強化子 (古い順。FR/VR/RR/FI/VI/RI 以外のコンポーネント用)。 |
+| `deferred` | list[Outcome] | 時間経過で出て、まだ渡していない強化子 (古い順)。 |
 | `last_now` | float? | 単調時間チェック用。 |
 
 ## Step 擬似コード
@@ -74,8 +94,8 @@ fn step(now, event):
 
     if event is None:
         // 純 tick: 全コンポーネントを進める。チェンジオーバー・ロジックなし。
-        outcome, _, _ = advance_components(now, None, None, gated=false)
-        return outcome
+        advance_components(now, None, gated=false)
+        return deferred.pop_first() or Outcome()
 
     operandum = event.operandum
 
@@ -84,39 +104,37 @@ fn step(now, event):
     register_event(operandum, now)
     gated = cod_active(operandum, now)
 
-    outcome, from_event, held = advance_components(now, operandum, event, gated)
+    outcome, held = advance_components(now, event, gated)
     if not gated:
-        outcome, from_event = deliver_pending(operandum, now, outcome, from_event)
+        outcome = deliver_pending(operandum, now, outcome)
+
+    if 罰が発火した:
+        // 罰だけ、または `outcome` との差し引き。`deferred` は待つ。
+        return 罰の outcome
 
     if held:
-        // 強化子はコンポーネントに設定されたまま残る。別のコンポー
-        // ネントが時間経過で出した強化子はそのまま返す。
-        if outcome.reinforced and not from_event:
-            return outcome with meta["cod_suppressed"] = true
+        // 強化子はコンポーネントに設定されたまま残る。時間経過で出た
+        // 強化子は渡す。
+        if deferred is not empty:
+            return deferred.pop_first() with meta["cod_suppressed"] = true
         // それ以外は、この反応が COD のために強化されなかったことを
         // meta に記録する。
         return Outcome::unreinforced_with_meta({
             "cod_suppressed": true, "operandum": operandum,
         })
-    return outcome
+    if outcome.reinforced:
+        return outcome
+    return deferred.pop_first() or outcome
 ```
 
-### `advance_components(now, event_operandum, event, gated)`
+### `advance_components(now, event, gated)`
 
-マッチしたコンポーネント以外のすべてを `(now, None)` でステップし、
-マッチしたものは `(now, event)` でステップする。`gated` のときは、
-マッチしたものを代わりに `step_gated` でステップする。`(outcome,
-from_event, held)` を返す:
-
-1. イベント・マッチしたコンポーネントの outcome が強化した場合
-   → `from_event=True`。
-2. そうでなければ、他のコンポーネントから最初に強化した tick
-   outcome (挿入順) → `from_event=False`。
-3. そうでなければ、イベント・マッチしたコンポーネントの (強化なし)
-   outcome をその `meta` を保持したまま → `from_event=True`。
-4. そうでなければ空の `Outcome()` → `from_event=False`。
-
-`held` は、`step_gated` がマッチしたコンポーネントに強化子を保持
+`deferred` にある強化子の時刻をすべて `now` にしてから、マッチしたコン
+ポーネント以外のすべてを `(now, None)` でステップし、マッチしたものは
+`(now, event)` でステップする。`gated` のときは、マッチしたものを代わり
+に `step_gated` でステップする。他のコンポーネントの強化した outcome は
+`deferred` の末尾に積む。`(outcome, held)` を返す。`outcome` はマッチ
+したコンポーネントのもの (イベントが無ければ空)。`held` は、`step_gated` がマッチしたコンポーネントに強化子を保持
 したときに限り `true`。
 
 根拠: 純 tick で発火する時間ベース・コンポーネント (FT/VT/RT) は、
@@ -159,12 +177,12 @@ FI・VI・RI は自分の `clone` を step して `Some(強化するか)` を返
 含む) は既定の `None` を返して待ち行列の経路に入る。`pending` は
 `IndexMap<String, VecDeque<Reinforcer>>` である。
 
-### `deliver_pending(operandum, now, outcome, from_event)`
+### `deliver_pending(operandum, now, outcome)`
 
 ゲートされていない反応について `advance_components` の後に呼ぶ。
 `pending[operandum]` が空なら入力をそのまま返す。そうでなければ、
 この反応でコンポーネントが出した強化子を列の末尾に積み、最も古い
-ものを `time = now` (`from_event = true`) で渡す。1 反応で渡す強化
+ものを `time = now` で渡す。1 反応で渡す強化
 子は高々 1 つである。`reset()` は `pending` を空にする。
 
 ### `register_event(operandum, now)`
@@ -201,6 +219,7 @@ FI・VI・RI は自分の `clone` を step して `Some(強化するか)` を返
 - `consecutive_new_count = 0`
 - `last_now = None`
 - `pending = {}`
+- `deferred = []`
 
 `restart(now, reinforced)` は、コンポーネントと罰のスケジュールに
 `component.reset` の代わりに `component.restart` を呼び、ほかは同じことを
@@ -219,10 +238,11 @@ FI・VI・RI は自分の `clone` を step して `Some(強化するか)` を返
   保持される。
 - **tick 側の強化は決してゲートされない**。A 上の反応と B 上の
   タイマー発火強化が同じ `step()` 呼び出しに落ちた場合、B の強化
-  は `from_event=False` で表面化され、COD ゲートされない。
-- 同じ tick で複数の非イベント・コンポーネントが発火した場合、
-  最初 (挿入順) が勝ち、他は暗黙に破棄される。呼び出し側はこれ
-  を避けるため十分な頻度でステップすべき。
+  は COD ゲートされない。`deferred` の末尾に積み、先に待っているもの
+  が無く、反応が強化も罰も受けなければその step で、そうでなければ後の
+  step で渡す。
+- **同じ tick で複数のコンポーネントが強化子を出した場合**: 挿入順に
+  `deferred` へ積み、空いた step ごとに最も古いものを渡す。
 
 ## 方向別 COD
 
@@ -244,8 +264,9 @@ Rust では `Concurrent` の `cod_directional: IndexMap<(String, String), f64>`
 オペランダムごとの罰スケジュールを取り付ける。罰スケジュールは
 メイン成分と COD 状態を **共有しない**。これらのサブスケジュール
 が発行する負振幅の強化子 (`label="SR-"`) は、返却される `Outcome`
-にアクティブな強化子として現れる。1 回の step 内で強化と罰は相互
-排他である。
+にアクティブな強化子として現れる。同じ step で反応が強化されたとき
+は、差し引いた大きさを返す。別のコンポーネントが時間経過で出した強化
+子は、後の step で渡す。
 
 ## 決定性
 

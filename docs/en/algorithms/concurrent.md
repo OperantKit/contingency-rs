@@ -33,10 +33,29 @@ ends, and B's component does not start its next interval (or ratio)
 until that delivery. Switching away from B during the COD keeps the
 reinforcer on B. This is the procedure of Herrnstein (1961): no
 response was reinforced within 1.5 s of a changeover, and the
-programmed reinforcer stayed available until collected. If another
-component delivers a reinforcer on its tick at the step where B's
-reinforcer is held and no punisher fires, that reinforcer is still
-returned.
+programmed reinforcer stayed available until collected. The hold does
+not affect reinforcers that other components produce on their ticks.
+
+### Reinforcers that fall on the same step
+
+The components run independently, so several can produce a reinforcer
+on one step, while an `Outcome` carries one. None is lost:
+
+- A reinforcer of the response, a punisher, or the net of the two
+  takes the step.
+- The reinforcers other components produced on their ticks are queued
+  and delivered one per step, oldest first (those of one step in
+  insertion order), by the next steps that have no such outcome. The
+  reinforcer carries the time of the step that delivers it.
+- The producing component does not wait for the delivery: its next
+  cycle starts when the reinforcer is due.
+
+A caller that wants the next one without letting time pass can step
+again with the same `now` and no event. A reinforcer still queued when
+the session ends is not delivered, and `reset` or `restart` discards
+the queue: an enclosing `Alternative` or `Conjunctive` restarts its
+components at each reinforcer it delivers. If components keep producing more
+than one reinforcer per step, the queue grows.
 
 ### Fixed-Ratio Changeover (FRCO)
 
@@ -62,6 +81,7 @@ responses `1..frco-1` can be reinforced.)
 | `new_operandum` | str? | Operandum of the FRCO streak in progress. |
 | `consecutive_new_count` | int | Running count during a FRCO streak. |
 | `pending` | dict[str, list[Reinforcer]] | Reinforcers held by the compound per operandum, oldest first (components other than FR/VR/RR/FI/VI/RI). |
+| `deferred` | list[Outcome] | Tick-side reinforcers not delivered yet, oldest first. |
 | `last_now` | float? | Monotonic-time check. |
 
 ## Step pseudocode
@@ -76,8 +96,8 @@ fn step(now, event):
 
     if event is None:
         // Pure tick: advance every component; no changeover logic.
-        outcome, _, _ = advance_components(now, None, None, gated=false)
-        return outcome
+        advance_components(now, None, gated=false)
+        return deferred.pop_first() or Outcome()
 
     operandum = event.operandum
 
@@ -86,37 +106,37 @@ fn step(now, event):
     register_event(operandum, now)
     gated = cod_active(operandum, now)
 
-    outcome, from_event, held = advance_components(now, operandum, event, gated)
+    outcome, held = advance_components(now, event, gated)
     if not gated:
-        outcome, from_event = deliver_pending(operandum, now, outcome, from_event)
+        outcome = deliver_pending(operandum, now, outcome)
+
+    if a punisher fires:
+        // Alone, or as the net with `outcome`; `deferred` waits.
+        return punisher outcome
 
     if held:
-        // The reinforcer stays set up on the component. A reinforcer
-        // another component delivered on its tick is still returned.
-        if outcome.reinforced and not from_event:
-            return outcome with meta["cod_suppressed"] = true
+        // The reinforcer stays set up on the component. A tick-side
+        // reinforcer is still delivered.
+        if deferred is not empty:
+            return deferred.pop_first() with meta["cod_suppressed"] = true
         // Otherwise meta records that this response was not
         // reinforced because of the COD.
         return Outcome::unreinforced_with_meta({
             "cod_suppressed": true, "operandum": operandum,
         })
-    return outcome
+    if outcome.reinforced:
+        return outcome
+    return deferred.pop_first() or outcome
 ```
 
-### `advance_components(now, event_operandum, event, gated)`
+### `advance_components(now, event, gated)`
 
-Steps every component with `(now, None)` except the matched one,
-which gets `(now, event)`. When `gated`, the matched component is
-stepped through `step_gated` instead. Returns
-`(outcome, from_event, held)`:
-
-1. Event-matched component's outcome if it reinforced → `from_event=True`.
-2. Otherwise, first reinforced tick outcome from any other component
-   (insertion order) → `from_event=False`.
-3. Otherwise, event-matched component's (unreinforced) outcome,
-   preserving its `meta` → `from_event=True`.
-4. Otherwise empty `Outcome()` → `from_event=False`.
-
+Sets the reinforcer time of everything in `deferred` to `now`, then
+steps every component with `(now, None)` except the matched one, which
+gets `(now, event)`. When `gated`, the matched component is stepped
+through `step_gated` instead. A reinforced outcome of any other
+component joins the back of `deferred`. Returns `(outcome, held)`:
+`outcome` is the matched component's (empty without an event), and
 `held` is `true` iff `step_gated` held a reinforcer on the matched
 component.
 
@@ -161,14 +181,13 @@ of themselves, and every other schedule (including `LimitedHold` and
 user-defined schedules) returns the default `None` and takes the
 queue path. `pending` is an `IndexMap<String, VecDeque<Reinforcer>>`.
 
-### `deliver_pending(operandum, now, outcome, from_event)`
+### `deliver_pending(operandum, now, outcome)`
 
 Called after `advance_components` for an ungated response. If
-`pending[operandum]` is empty, returns its inputs. Otherwise a
+`pending[operandum]` is empty, returns `outcome`. Otherwise a
 reinforcer the component produced on this response joins the back of
-the queue, and the oldest one is delivered with `time = now`
-(`from_event = true`), so each response delivers at most one
-reinforcer. `reset()` clears `pending`.
+the queue, and the oldest one is delivered with `time = now`, so each
+response delivers at most one reinforcer. `reset()` clears `pending`.
 
 ### `register_event(operandum, now)`
 
@@ -204,6 +223,7 @@ Returns `True` iff:
 - `consecutive_new_count = 0`
 - `last_now = None`
 - `pending = {}`
+- `deferred = []`
 
 `restart(now, reinforced)` does the same with `component.restart` in
 place of `component.reset`, for the components and the punishment
@@ -222,10 +242,11 @@ schedules.
   first response after the COD.
 - **Tick-side reinforcement is never gated.** If a response on A and
   a timer-fired reinforcer on B land on the same `step()` call, B's
-  reinforcer is surfaced with `from_event=False` and not COD-gated.
-- If multiple non-event components fire on the same tick, the first
-  (insertion order) wins; the others are silently dropped. Callers
-  should step often enough to avoid this.
+  reinforcer is not COD-gated. It joins the back of `deferred` and is
+  delivered on that step if nothing is ahead of it and the response is
+  neither reinforced nor punished, and on a later one otherwise.
+- **Several components due on the same tick**: they join `deferred` in
+  insertion order, and each step free for it delivers the oldest.
 
 ## Directional COD
 
@@ -248,8 +269,9 @@ punishment schedule that is stepped after the reinforcement decision.
 Punishment schedules do **not** share COD state with the main
 components. Negative-magnitude reinforcers (`label="SR-"`) emitted by
 these sub-schedules surface in the returned `Outcome` as the active
-reinforcer; reinforcement and punishment are mutually exclusive
-within a single step.
+reinforcer. If the response is reinforced on the same step, the outcome
+carries the net magnitude; a reinforcer another component produced on
+its tick is delivered on a later step.
 
 ## Determinism
 

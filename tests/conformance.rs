@@ -273,6 +273,16 @@ fn compound_concurrent_tick_tie_insertion_order() {
 }
 
 #[test]
+fn compound_concurrent_same_step() {
+    run_fixture("compound/concurrent_same_step.json");
+}
+
+#[test]
+fn compound_concurrent_punish_same_step() {
+    run_fixture("compound/concurrent_punish_same_step.json");
+}
+
+#[test]
 fn compound_concurrent_punish_changeover() {
     run_fixture("compound/concurrent_punish_changeover.json");
 }

@@ -262,6 +262,8 @@ bit 単位で同じ列を返し、unit test は CPython が出した列で固定
 | `atomic/rt_seeded_11.json` | strict |
 | `compound/concurrent_cod.json` | strict |
 | `compound/concurrent_cod_tick.json` | strict |
+| `compound/concurrent_same_step.json` | strict |
+| `compound/concurrent_punish_same_step.json` | strict |
 | `compound/chained_fr2_fr3.json` | strict |
 | `compound/alternative_fr_ft.json` | strict |
 | `compound/multiple_fr_fr.json` | strict |
