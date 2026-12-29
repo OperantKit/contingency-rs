@@ -219,8 +219,10 @@ pub trait Schedule: Send {
     /// responses matter only through the reinforcing one, so a caller
     /// may withhold that response (stepping with `None` instead) to
     /// keep the reinforcer set up. FR, VR, RR, FI, VI and RI implement
-    /// it by trying the response on a clone. The default `None` means
-    /// the schedule offers no such probe. [`crate::schedules::Concurrent`]
+    /// it by trying the response on a clone;
+    /// [`crate::schedules::LimitedHold`] asks the schedule it wraps and
+    /// answers `false` once the hold has elapsed. The default `None`
+    /// means the schedule offers no such probe. [`crate::schedules::Concurrent`]
     /// uses it to hold reinforcers during a changeover delay.
     fn probe_response(&self, _now: f64, _event: &ResponseEvent) -> Option<Result<bool>> {
         None

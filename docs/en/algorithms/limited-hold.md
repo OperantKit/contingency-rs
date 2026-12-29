@@ -11,6 +11,11 @@ Nevin, J. A. (1974). Response strength in multiple schedules.
 *Journal of the Experimental Analysis of Behavior*, 21(3), 389-408.
 https://doi.org/10.1901/jeab.1974.21-389
 
+Newby, W., Memmott, J., & Kendall, S. B. (1978). Effects of a limited
+hold on changeovers maintained by concurrent interval schedules of
+reinforcement. *The Psychological Record*, 28(3), 445-453.
+https://doi.org/10.1007/BF03394556
+
 ## Mathematical definition
 
 A decorator around an interval-family schedule (FI, VI, RI) that adds
@@ -81,6 +86,10 @@ fn step(now, event):
 - Boundary equality: both `now >= arm_time` and
   `now <= arm_time + hold` are inclusive comparisons with `TIME_TOL`.
   A response at exactly `now == arm_time + hold` still reinforces.
+- As a component of `Concurrent`, the window keeps running during a
+  changeover delay. A response inside the window that the delay keeps
+  from being reinforced does not extend it (Newby, Memmott, & Kendall,
+  1978); see [Concurrent](./concurrent.md).
 - The wrapper does not observe the inner's reinforcement decision; it
   merely gates whether the event reaches the inner.
 - `inner` with a reinforcer duration: the window opens when the interval

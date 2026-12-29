@@ -79,6 +79,10 @@
 //! - Nevin, J. A. (1974). Response strength in multiple schedules.
 //!   *Journal of the Experimental Analysis of Behavior*, 21(3),
 //!   389-408. <https://doi.org/10.1901/jeab.1974.21-389>
+//! - Newby, W., Memmott, J., & Kendall, S. B. (1978). Effects of a
+//!   limited hold on changeovers maintained by concurrent interval
+//!   schedules of reinforcement. *The Psychological Record*, 28(3),
+//!   445-453. <https://doi.org/10.1007/BF03394556>
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -844,6 +848,13 @@ impl ArmableSchedule for RI {
 /// re-armed at `now` with a freshly sampled interval (by the clock, at
 /// the next due time of the clock), and no reinforcer is produced.
 ///
+/// The window runs on through a changeover delay of an enclosing
+/// [`crate::schedules::Concurrent`]: a response inside the window that
+/// the delay keeps from being reinforced does not extend it. Newby,
+/// Memmott, and Kendall (1978) combined the two this way: under a
+/// limited hold a reinforcer stayed available only for the duration of
+/// the hold.
+///
 /// `LimitedHold` implements only [`Schedule`], not
 /// [`ArmableSchedule`], so nesting `LimitedHold<LimitedHold<...>>`
 /// will not compile.
@@ -919,6 +930,20 @@ impl<S: ArmableSchedule> Schedule for LimitedHold<S> {
         }
 
         Ok(Outcome::empty())
+    }
+
+    /// The inner schedule's answer, and `false` once the window has
+    /// closed. `None` when the inner schedule offers no probe.
+    fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {
+        let probed = self.inner.probe_response(now, event)?;
+        // The inner schedule's clock stands at its last response inside
+        // a window, so the time is checked against the wrapper's own.
+        let in_window = now <= self.inner.arm_time() + self.hold + TIME_TOL;
+        Some(
+            check_step(now, self.last_now, Some(event))
+                .and(probed)
+                .map(|reinforces| reinforces && in_window),
+        )
     }
 
     fn reset(&mut self) {
@@ -1309,6 +1334,52 @@ mod tests {
     }
 
     // ----- LimitedHold -----------------------------------------------------
+
+    #[test]
+    fn limited_hold_probe_answers_only_inside_the_window() {
+        let lh = LimitedHold::new(FI::new(5.0).unwrap(), 2.0).unwrap();
+        for (t, expected) in [
+            (4.0, false),
+            (5.0, true),
+            (7.0, true),
+            (7.1, false),
+            (100.0, false),
+        ] {
+            let probed = lh.probe_response(t, &ResponseEvent::new(t));
+            assert_eq!(probed.unwrap().unwrap(), expected, "t={t}");
+        }
+    }
+
+    #[test]
+    fn limited_hold_probe_rejects_what_step_rejects() {
+        let mut lh = LimitedHold::new(FI::new(5.0).unwrap(), 2.0).unwrap();
+        lh.step(6.5, None).unwrap();
+        for (now, time) in [(5.5, 5.5), (6.8, 6.7)] {
+            let probed = lh.probe_response(now, &ResponseEvent::new(time));
+            assert!(matches!(
+                probed.unwrap().unwrap_err(),
+                ContingencyError::State(_)
+            ));
+        }
+    }
+
+    #[test]
+    fn limited_hold_probe_predicts_the_next_step_without_mutating() {
+        // A type-erased inner schedule, as the spec builder makes.
+        let inner: Box<dyn ArmableSchedule> = Box::new(VI::new(5.0, 12, Some(3)).unwrap());
+        let mut lh = LimitedHold::new(inner, 1.5).unwrap();
+        let mut reinforced = 0;
+        for i in 1..400 {
+            let t = f64::from(i) * 0.7;
+            let ev = ResponseEvent::new(t);
+            let first = lh.probe_response(t, &ev).unwrap().unwrap();
+            assert_eq!(lh.probe_response(t, &ev).unwrap().unwrap(), first);
+            let out = lh.step(t, Some(&ev)).unwrap();
+            assert_eq!(out.reinforced, first, "t={t}");
+            reinforced += u32::from(first);
+        }
+        assert!(reinforced > 0);
+    }
 
     #[test]
     fn limited_hold_rejects_non_positive_hold() {

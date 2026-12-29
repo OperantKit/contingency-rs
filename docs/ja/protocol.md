@@ -255,7 +255,8 @@ impl Outcome {
 
 - `Concurrent`: 強化されるはずの反応が COD の内側に入ったときに
   `cod_suppressed: bool` と `operandum: str` を設定する。強化子は
-  その operandum に保持され、COD 明けの最初の反応で渡される。その
+  その operandum に保持され、COD 明けの最初の反応で渡される
+  (`LimitedHold` では、ウィンドウが開いている間だけ)。その
   step で時間経過による強化子を返すときは、返す強化子が保持中のもの
   ではないので `cod_suppressed` だけを設定する。
 - `Multiple` / `Chained`: 現在活性なコンポーネントの刺激ラベルを

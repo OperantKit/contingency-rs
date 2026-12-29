@@ -420,26 +420,33 @@ fn changeover_punisher_is_timed_from_the_reinforcer() {
 
 #[test]
 fn a_reinforcer_held_by_cod_draws_one_interval() {
-    // LimitedHold has no probe, so Concurrent holds its reinforcer and
-    // the component's next interval has already been drawn.
-    let held = || LimitedHold::new(VI::new(2.0, 4, Some(3)).unwrap(), 50.0).unwrap();
+    // The limited hold itself is probed, so its next interval is not
+    // drawn yet at the restart. Inside Alternative it has no probe:
+    // Concurrent holds the reinforcer and the next interval has already
+    // been drawn.
+    let held = || Box::new(LimitedHold::new(VI::new(2.0, 4, Some(3)).unwrap(), 50.0).unwrap());
     let intervals = series(VI::new(2.0, 4, Some(3)).unwrap(), 3);
-    let map: IndexMap<String, Boxed> = vec![
-        (OP.to_string(), Box::new(held()) as Boxed),
-        ("b".to_string(), ext()),
-    ]
-    .into_iter()
-    .collect();
-    let mut c = Concurrent::new(map, 5.0, 0).unwrap();
-    c.step(0.01, Some(&ResponseEvent::on("b", 0.01))).unwrap();
-    let t = intervals[0] + 0.1;
-    let o = respond(&mut c, t);
-    assert!(!o.reinforced);
-    assert!(o.meta.contains_key("cod_suppressed"));
-    c.restart(t, false);
-    let due = t + intervals[1];
-    assert!(!respond(&mut c, due - 0.01).reinforced);
-    assert!(respond(&mut c, due).reinforced);
+    for (name, component) in [
+        ("limited hold", held() as Boxed),
+        ("nested in Alternative", alt(held(), ext())),
+    ] {
+        let probe = component.probe_response(0.0, &ResponseEvent::on(OP, 0.0));
+        assert_eq!(probe.is_some(), name == "limited hold");
+        let map: IndexMap<String, Boxed> =
+            vec![(OP.to_string(), component), ("b".to_string(), ext())]
+                .into_iter()
+                .collect();
+        let mut c = Concurrent::new(map, 5.0, 0).unwrap();
+        c.step(0.01, Some(&ResponseEvent::on("b", 0.01))).unwrap();
+        let t = intervals[0] + 0.1;
+        let o = respond(&mut c, t);
+        assert!(!o.reinforced, "{name}");
+        assert!(o.meta.contains_key("cod_suppressed"), "{name}");
+        c.restart(t, false);
+        let due = t + intervals[1];
+        assert!(!respond(&mut c, due - 0.01).reinforced, "{name}");
+        assert!(respond(&mut c, due).reinforced, "{name}");
+    }
 }
 
 #[test]

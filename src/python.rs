@@ -346,7 +346,7 @@ impl PySchedule {
     /// without changing this schedule's state.
     ///
     /// Returns ``None`` for schedules that offer no such probe (only FR,
-    /// VR, RR, FI, VI and RI do; see ``Schedule::probe_response``).
+    /// VR, RR, FI, VI, RI and LimitedHold do; see ``Schedule::probe_response``).
     fn probe_response(&self, now: f64, event: &PyResponseEvent) -> PyResult<Option<bool>> {
         match self.inner.probe_response(now, &event.inner) {
             None => Ok(None),

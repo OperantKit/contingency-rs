@@ -11,6 +11,11 @@ Nevin, J. A. (1974). Response strength in multiple schedules.
 *Journal of the Experimental Analysis of Behavior*, 21(3), 389-408.
 https://doi.org/10.1901/jeab.1974.21-389
 
+Newby, W., Memmott, J., & Kendall, S. B. (1978). Effects of a limited
+hold on changeovers maintained by concurrent interval schedules of
+reinforcement. *The Psychological Record*, 28(3), 445-453.
+https://doi.org/10.1007/BF03394556
+
 ## 数学的定義
 
 間隔ファミリのスケジュール (FI, VI, RI) に対するデコレータで、各
@@ -78,6 +83,10 @@ fn step(now, event):
 - 境界等価性: `now >= arm_time` と `now <= arm_time + hold` は
   ともに `TIME_TOL` を伴う包含的比較。`now == arm_time + hold` の
   反応も強化される。
+- `Concurrent` のコンポーネントにしたとき、ウィンドウは切り替え遅延
+  (COD) の間も進む。ウィンドウの中の反応が COD のために強化されなくても、
+  ウィンドウは延びない (Newby, Memmott, & Kendall, 1978)。
+  [Concurrent](./concurrent.md) を参照。
 - ラッパは内側の強化決定を観測しない。イベントが内側に到達するか
   どうかをゲートするだけ。
 - 内側に強化子の提示時間があるとき: ウィンドウは間隔が終わった時に開き、

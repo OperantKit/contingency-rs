@@ -13,6 +13,11 @@ Herrnstein, R. J. (1961). Relative and absolute strength of response
 as a function of frequency of reinforcement. *JEAB*, 4(3), 267-272.
 https://doi.org/10.1901/jeab.1961.4-267
 
+Newby, W., Memmott, J., & Kendall, S. B. (1978). Effects of a limited
+hold on changeovers maintained by concurrent interval schedules of
+reinforcement. *The Psychological Record*, 28(3), 445-453.
+https://doi.org/10.1007/BF03394556
+
 ## Mathematical definition
 
 A `Concurrent` schedule presents `k >= 2` component schedules on
@@ -35,6 +40,16 @@ reinforcer on B. This is the procedure of Herrnstein (1961): no
 response was reinforced within 1.5 s of a changeover, and the
 programmed reinforcer stayed available until collected. The hold does
 not affect reinforcers that other components produce on their ticks.
+
+A `LimitedHold` component keeps its own deadline: the hold runs on
+during the COD. If it elapses before the COD ends, the reinforcer is
+withdrawn and the next interval starts, as when no response is made.
+If the COD ends first, the first response in what is left of the
+window is reinforced. Newby, Memmott, and Kendall (1978) combined a
+limited hold with a COD in this way: under the limited hold a
+reinforcer stayed available only for the duration of the hold. A
+`LimitedHold` nested inside another compound does not follow this
+rule; its reinforcer is queued like that of any other nested compound.
 
 ### Reinforcers that fall on the same step
 
@@ -80,7 +95,7 @@ responses `1..frco-1` can be reinforced.)
 | `switch_time` | float? | Time of the last confirmed changeover (for COD). |
 | `new_operandum` | str? | Operandum of the FRCO streak in progress. |
 | `consecutive_new_count` | int | Running count during a FRCO streak. |
-| `pending` | dict[str, list[Reinforcer]] | Reinforcers held by the compound per operandum, oldest first (components other than FR/VR/RR/FI/VI/RI). |
+| `pending` | dict[str, list[Reinforcer]] | Reinforcers held by the compound per operandum, oldest first (components other than FR/VR/RR/FI/VI/RI/LimitedHold). |
 | `deferred` | list[Outcome] | Tick-side reinforcers not delivered yet, oldest first. |
 | `last_now` | float? | Monotonic-time check. |
 
@@ -153,7 +168,7 @@ another operandum.
 ### `step_gated(component, now, event)`
 
 ```
-if component is FR | VR | RR | FI | VI | RI:
+if component is FR | VR | RR | FI | VI | RI | LimitedHold:
     probe = deep_copy(component)
     if probe.step(now, event).reinforced:
         component.step(now, None)  // tick only: reinforcer stays set up
@@ -173,7 +188,9 @@ tick, so an interval schedule stays armed and a ratio schedule stays
 one response short of its requirement; the first response after the
 COD then completes it, and the next interval or ratio starts there. A
 response that would not reinforce is applied to the real component,
-so responses inside the COD still count toward a ratio.
+so responses inside the COD still count toward a ratio. A
+`LimitedHold` that receives the time tick checks its deadline on it, so
+its window closes on time.
 
 Any other component (FT/VT/RT, DRO/DRL/DRH, nested compounds) can
 reinforce on a tick or needs to see every response, so withholding
@@ -183,9 +200,11 @@ response is applied as usual and the reinforcer is queued in
 
 In the Rust port the type test is `Schedule::probe_response`: FR, VR,
 RR, FI, VI and RI return `Some(would_reinforce)` by stepping a `clone`
-of themselves, and every other schedule (including `LimitedHold` and
-user-defined schedules) returns the default `None` and takes the
-queue path. `pending` is an `IndexMap<String, VecDeque<Reinforcer>>`.
+of themselves, `LimitedHold` returns the answer of the schedule it
+wraps, or `Some(false)` once the window has closed, and every other
+schedule (including user-defined schedules, and a `LimitedHold` over a
+user-defined schedule without a probe) returns the default `None` and
+takes the queue path. `pending` is an `IndexMap<String, VecDeque<Reinforcer>>`.
 
 ### `deliver_pending(operandum, now, outcome)`
 

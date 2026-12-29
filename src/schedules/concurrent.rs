@@ -20,7 +20,8 @@
 //! ends, and B's component does not start its next interval (or ratio)
 //! until that delivery. This is the procedure of Herrnstein (1961):
 //! "no response was reinforced within 1.5 seconds of a changeover",
-//! with the programmed reinforcer kept until collected.
+//! with the programmed reinforcer kept until collected. Under a limited
+//! hold it is kept only until the hold elapses (see [`Concurrent`]).
 //!
 //! If no changeover has yet occurred (e.g. the very first response of
 //! a session), COD is not active. This implements the standard
@@ -151,6 +152,13 @@ pub enum ChangeoverPunish {
 ///   the reinforcer stays set up and its next interval or ratio does
 ///   not start until delivery. A response that would not reinforce is
 ///   applied as usual, so it counts toward a ratio.
+/// - [`crate::schedules::LimitedHold`] is held the same way, but only
+///   until its hold elapses: the window keeps running during the COD.
+///   If it closes first, the reinforcer is withdrawn and the next
+///   interval starts, as when no response is made; if the COD ends
+///   first, the first response in what is left of the window collects
+///   the reinforcer. (A `LimitedHold` over a user-defined schedule that
+///   offers no probe is held like any other component.)
 /// - Any other component (time-based, differential, nested compound):
 ///   the response is applied as usual, so the component sees every
 ///   response, and the reinforcer it produces is kept by `Concurrent`
@@ -289,7 +297,8 @@ impl Concurrent {
     /// * `cod` — Changeover Delay in the caller's time units. After a
     ///   changeover, no response on the new operandum is reinforced for
     ///   `cod` time units; a reinforcer set up meanwhile is held until
-    ///   the first response after the COD. `0.0` disables COD. Must be
+    ///   the first response after the COD (under a limited hold, only
+    ///   until the hold elapses). `0.0` disables COD. Must be
     ///   `>= 0` and finite.
     /// * `frco` — fixed-ratio changeover: number of consecutive responses on
     ///   a new operandum required for the switch to count as a
@@ -1007,9 +1016,9 @@ mod tests {
     use super::*;
     use crate::schedules::{
         differential::{DroMode, DRO},
-        interval::FI,
+        interval::{LimitedHold, FI},
         ratio::FR,
-        time_based::FT,
+        time_based::{EXT, FT},
     };
     use crate::types::ResponseEvent;
 
@@ -1754,6 +1763,114 @@ mod tests {
         // Next FI 5 is timed from the delivery at 7.6, so it sets up at 12.6.
         assert!(!sch.step(12.0, Some(&ev("b", 12.0))).unwrap().reinforced);
         assert!(sch.step(12.7, Some(&ev("b", 12.7))).unwrap().reinforced);
+    }
+
+    /// EXT on "a", `LimitedHold(FI 10, hold)` on "b", COD 3.
+    fn ext_and_fi10_limited_hold(hold: f64) -> Concurrent {
+        let b = LimitedHold::new(FI::new(10.0).unwrap(), hold).unwrap();
+        Concurrent::new(make_ab(Box::new(EXT::new()), Box::new(b)), 3.0, 0).unwrap()
+    }
+
+    #[test]
+    fn limited_hold_that_closes_during_cod_withdraws_the_reinforcer() {
+        // The window is 10-12 s and the COD runs until 12.5 s.
+        let mut sch = ext_and_fi10_limited_hold(2.0);
+        sch.step(1.0, Some(&ev("a", 1.0))).unwrap();
+        sch.step(9.5, Some(&ev("b", 9.5))).unwrap();
+        let out = sch.step(11.0, Some(&ev("b", 11.0))).unwrap();
+        assert!(!out.reinforced);
+        assert_eq!(out.meta["cod_suppressed"], MetaValue::Bool(true));
+        // The next interval starts at the step that finds the window
+        // closed (13 s), so the following window is 23-25 s.
+        assert_eq!(
+            reinforced_on(
+                &mut sch,
+                &[(13.0, "b"), (22.9, "b"), (23.0, "b"), (24.0, "b")]
+            ),
+            [false, false, true, false]
+        );
+    }
+
+    #[test]
+    fn limited_hold_that_closes_on_a_gated_response_withdraws_the_reinforcer() {
+        // The response at 12.2 s is inside the COD and after the window.
+        let mut sch = ext_and_fi10_limited_hold(2.0);
+        sch.step(1.0, Some(&ev("a", 1.0))).unwrap();
+        sch.step(9.5, Some(&ev("b", 9.5))).unwrap();
+        sch.step(11.0, Some(&ev("b", 11.0))).unwrap();
+        let out = sch.step(12.2, Some(&ev("b", 12.2))).unwrap();
+        assert!(out.meta.is_empty());
+        assert_eq!(
+            reinforced_on(&mut sch, &[(13.0, "b"), (22.1, "b"), (22.2, "b")]),
+            [false, false, true]
+        );
+    }
+
+    #[test]
+    fn limited_hold_still_open_after_cod_reinforces_until_it_closes() {
+        // The window is 10-15 s; responses at 11 s are inside the COD.
+        for (t, expected) in [(12.5, true), (15.0, true), (15.1, false)] {
+            let mut sch = ext_and_fi10_limited_hold(5.0);
+            sch.step(1.0, Some(&ev("a", 1.0))).unwrap();
+            sch.step(9.5, Some(&ev("b", 9.5))).unwrap();
+            sch.step(11.0, Some(&ev("b", 11.0))).unwrap();
+            assert_eq!(
+                sch.step(t, Some(&ev("b", t))).unwrap().reinforced,
+                expected,
+                "t={t}"
+            );
+        }
+    }
+
+    #[test]
+    fn limited_hold_that_closes_on_a_tick_during_cod_starts_the_next_interval() {
+        let mut sch = ext_and_fi10_limited_hold(2.0);
+        sch.step(1.0, Some(&ev("a", 1.0))).unwrap();
+        sch.step(9.5, Some(&ev("b", 9.5))).unwrap();
+        sch.step(11.0, Some(&ev("b", 11.0))).unwrap();
+        sch.step(12.1, None).unwrap();
+        assert_eq!(
+            reinforced_on(&mut sch, &[(13.0, "b"), (22.0, "b"), (22.1, "b")]),
+            [false, false, true]
+        );
+    }
+
+    #[test]
+    fn limited_hold_keeps_its_deadline_across_a_second_changeover() {
+        // Window 10-15 s. Back on "b" at 11.8 s, the COD runs until 14.8 s.
+        for (t, expected) in [(14.7, false), (14.8, true), (15.1, false)] {
+            let mut sch = ext_and_fi10_limited_hold(5.0);
+            sch.step(1.0, Some(&ev("a", 1.0))).unwrap();
+            for (at, op) in [(9.5, "b"), (11.0, "b"), (11.5, "a"), (11.8, "b")] {
+                assert!(!sch.step(at, Some(&ev(op, at))).unwrap().reinforced);
+            }
+            assert_eq!(
+                sch.step(t, Some(&ev("b", t))).unwrap().reinforced,
+                expected,
+                "t={t}"
+            );
+        }
+    }
+
+    #[test]
+    fn next_interval_of_limited_hold_starts_at_delivery_after_cod() {
+        let mut sch = ext_and_fi10_limited_hold(5.0);
+        sch.step(1.0, Some(&ev("a", 1.0))).unwrap();
+        sch.step(9.5, Some(&ev("b", 9.5))).unwrap();
+        // One reinforcer at 13 s; the next window opens at 23 s.
+        assert_eq!(
+            reinforced_on(
+                &mut sch,
+                &[
+                    (11.0, "b"),
+                    (12.0, "b"),
+                    (13.0, "b"),
+                    (21.0, "b"),
+                    (23.0, "b")
+                ]
+            ),
+            [false, false, true, false, true]
+        );
     }
 
     #[test]

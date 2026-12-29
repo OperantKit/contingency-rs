@@ -258,6 +258,11 @@ fn compound_concurrent_cod_tick() {
 }
 
 #[test]
+fn compound_concurrent_cod_limited_hold() {
+    run_fixture("compound/concurrent_cod_limited_hold.json");
+}
+
+#[test]
 fn compound_concurrent_cod_directional() {
     run_fixture("compound/concurrent_cod_directional.json");
 }
