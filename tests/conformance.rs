@@ -338,6 +338,11 @@ fn progressive_interlocking_r4_t8() {
 }
 
 #[test]
+fn progressive_interlocking_r10_t10_exact() {
+    run_fixture("progressive/interlocking_r10_t10_exact.json");
+}
+
+#[test]
 fn progressive_adjusting_ratio_s2_max3() {
     run_fixture("progressive/adjusting_ratio_s2_max3.json");
 }
@@ -375,6 +380,16 @@ fn differential_percentile_irt_r75_w3() {
 #[test]
 fn differential_percentile_irt_r0_w2() {
     run_fixture("differential/percentile_irt_r0_w2.json");
+}
+
+#[test]
+fn differential_percentile_irt_r28_w26_integer_index() {
+    run_fixture("differential/percentile_irt_r28_w26_integer_index.json");
+}
+
+#[test]
+fn differential_percentile_irt_r29_w101_integer_index() {
+    run_fixture("differential/percentile_irt_r29_w101_integer_index.json");
 }
 
 #[test]

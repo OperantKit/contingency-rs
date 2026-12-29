@@ -136,6 +136,13 @@ fn percentile_linear(sorted_samples: &[f64], rank: u8) -> f64 {
     if n == 1 {
         return sorted_samples[0];
     }
+    // An integer index names a sample. `rank / 100 * (n - 1)` in floats can
+    // land next to that integer instead of on it, so take it in integers.
+    // u64 so the product cannot overflow a 32-bit usize.
+    let scaled = u64::from(rank.min(100)) * (n as u64 - 1);
+    if scaled % 100 == 0 {
+        return sorted_samples[(scaled / 100) as usize];
+    }
     let q = (rank as f64).clamp(0.0, 100.0) / 100.0;
     let h = q * (n as f64 - 1.0);
     let lo = h.floor() as usize;
@@ -333,6 +340,70 @@ mod tests {
         assert!((percentile_linear(&v, 25) - 1.75).abs() < 1e-12);
         // Single-element degenerate case.
         assert_eq!(percentile_linear(&[7.0], 50), 7.0);
+    }
+
+    /// Sorted window of `window` IRTs: the first `n_short` are 1000, the rest
+    /// 3_600_000 (milliseconds), so a sample and its neighbour differ widely.
+    fn two_valued(window: usize, n_short: usize) -> Vec<f64> {
+        (0..window)
+            .map(|i| if i < n_short { 1000.0 } else { 3_600_000.0 })
+            .collect()
+    }
+
+    #[test]
+    fn integer_index_returns_the_sample_when_floats_land_above_it() {
+        // rank 28, window 26: 28 * 25 / 100 = 7 exactly, but 0.28 * 25 in
+        // f64 is just above 7 and would interpolate towards sample 8.
+        let v = two_valued(26, 8);
+        assert_eq!(percentile_linear(&v, 28).to_bits(), 1000.0f64.to_bits());
+    }
+
+    #[test]
+    fn integer_index_returns_the_sample_when_floats_land_below_it() {
+        // rank 29, window 101: 29 * 100 / 100 = 29 exactly, but 0.29 * 100
+        // in f64 is just below 29 and would interpolate from sample 28.
+        let v = two_valued(101, 29);
+        assert_eq!(
+            percentile_linear(&v, 29).to_bits(),
+            3_600_000.0f64.to_bits()
+        );
+    }
+
+    #[test]
+    fn integer_index_covers_rank_zero_and_hundred() {
+        let v = vec![1.0, 2.0, 3.0];
+        assert_eq!(percentile_linear(&v, 0), 1.0);
+        assert_eq!(percentile_linear(&v, 100), 3.0);
+        assert_eq!(percentile_linear(&v, 50), 2.0);
+    }
+
+    #[test]
+    fn irt_equal_to_an_integer_index_sample_reinforces_in_milliseconds() {
+        // Above: window 26 holds 8 short IRTs (1 s) and 18 long ones (1 h);
+        // the 28th percentile is the eighth short IRT, so a 1 s IRT ties it.
+        let mut s =
+            Percentile::new(PercentileTarget::Irt, 28, 26, PercentileDirection::Above).unwrap();
+        let mut t = 0.0;
+        assert!(!respond(&mut s, t).reinforced);
+        for irt in two_valued(26, 8) {
+            t += irt;
+            assert!(!respond(&mut s, t).reinforced);
+        }
+        t += 1000.0;
+        assert!(respond(&mut s, t).reinforced);
+
+        // Below: window 101 holds 29 short IRTs and 72 long ones; the 29th
+        // percentile is the first long IRT, so a 1 h IRT ties it.
+        let mut s =
+            Percentile::new(PercentileTarget::Irt, 29, 101, PercentileDirection::Below).unwrap();
+        let mut t = 0.0;
+        assert!(!respond(&mut s, t).reinforced);
+        for irt in two_valued(101, 29) {
+            t += irt;
+            assert!(!respond(&mut s, t).reinforced);
+        }
+        t += 3_600_000.0;
+        assert!(respond(&mut s, t).reinforced);
     }
 
     #[test]

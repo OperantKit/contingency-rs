@@ -1,9 +1,21 @@
 //! Interlocking schedule — Ferster & Skinner (1957).
 //!
-//! The ratio requirement `R(t) = max(0, R_0 * (1 - t/T))` decays
-//! linearly over the time window `T` since the last reinforcer. Any
-//! response reinforces once the response count since the last
-//! reinforcer reaches the effective requirement.
+//! The ratio requirement decreases linearly with the time since the last
+//! reinforcer and reaches 1 at the end of the window `T` (Ferster &
+//! Skinner, 1957, p. 222). The decision follows the apparatus of Berryman
+//! and Nevin (1962, p. 214): a response arm advances one step per response
+//! and a time arm is driven by a motor; the contingency is set up when the
+//! arms meet. With `n` responses and elapsed time `t` since the last
+//! reinforcer, they meet when `n / R_0 + t / T >= 1`, that is when
+//! `n * T >= R_0 * (T - t)`, and the response that makes them meet is
+//! reinforced. As a whole number of responses the requirement is
+//!
+//! ```text
+//! R(t) = max(1, ceil(R_0 * (1 - t / T)))
+//! ```
+//!
+//! and it is 1 once `t >= T`. With the motor stopped this is FR `R_0`;
+//! with responses ignored the first response after `T` is reinforced.
 //!
 //! # References
 //!
@@ -21,6 +33,7 @@ use alloc::collections::BTreeMap;
 
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
+use crate::helpers::decimal::linear_decay_ceil;
 use crate::schedule::Schedule;
 use crate::types::{MetaValue, Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
@@ -67,7 +80,7 @@ impl InterlockingSchedule {
         self.r0
     }
 
-    /// The time window `T` over which `R` decays to zero.
+    /// The time window `T` after which the requirement is 1.
     pub fn decay_time(&self) -> f64 {
         self.t_window
     }
@@ -81,32 +94,25 @@ impl InterlockingSchedule {
     ///
     /// If the schedule has not been anchored yet (no prior step), the
     /// reference time is implicitly `now` — so this returns `R_0`.
+    ///
+    /// This is the smallest `n >= 1` with `n * T >= R_0 * (T - t)`. The
+    /// times are taken as the decimal numbers they print as, so the
+    /// comparison is exact: at `R_0 = 10, T = 10` the requirement is 2 at
+    /// `t = 8` and 3 at `t = 7.5`.
     pub fn current_requirement(&self, now: f64) -> u64 {
-        let anchor = self.anchor.unwrap_or(now);
-        let mut elapsed = now - anchor;
+        let Some(anchor) = self.anchor else {
+            return self.r0;
+        };
+        let elapsed = now - anchor;
         if elapsed < 0.0 {
-            elapsed = 0.0;
+            return self.r0;
         }
-        let raw = (self.r0 as f64) * (1.0 - elapsed / self.t_window);
-        if raw <= 0.0 {
-            0
-        } else {
-            raw as u64
+        if !elapsed.is_finite() {
+            // An infinite or NaN time: past any window.
+            return 1;
         }
-    }
-
-    fn effective_requirement(&self, now: f64) -> u64 {
-        let anchor = self.anchor.expect("anchored before call");
-        let mut elapsed = now - anchor;
-        if elapsed < 0.0 {
-            elapsed = 0.0;
-        }
-        let raw = (self.r0 as f64) * (1.0 - elapsed / self.t_window);
-        if raw <= 0.0 {
-            0
-        } else {
-            raw as u64
-        }
+        // Compared with `T` exactly, not as the rounded `elapsed`.
+        linear_decay_ceil(self.r0, anchor, now, self.t_window).max(1)
     }
 }
 
@@ -124,7 +130,7 @@ impl Schedule for InterlockingSchedule {
             return Ok(Outcome::empty());
         }
 
-        let requirement = self.effective_requirement(now);
+        let requirement = self.current_requirement(now);
         self.count += 1;
         if self.count >= requirement {
             self.count = 0;
@@ -210,12 +216,35 @@ mod tests {
     }
 
     #[test]
-    fn zero_requirement_reinforces_any_response() {
-        // R_0=4, T=2, at t=2 elapsed ≥ T → requirement 0.
+    fn requirement_is_one_once_the_decay_time_has_passed() {
+        // R_0=4, T=2, at t=2 elapsed >= T: the time arm has made contact,
+        // so the next response is reinforced.
         let mut s = InterlockingSchedule::new(4, 2.0).unwrap();
         let _ = s.step(0.0, None).unwrap();
+        assert_eq!(s.current_requirement(2.0), 1);
+        assert_eq!(s.current_requirement(50.0), 1);
         let o = respond(&mut s, 2.0);
         assert!(o.reinforced);
+    }
+
+    #[test]
+    fn requirement_rounds_up_between_whole_numbers() {
+        // R_0=10, T=10, t=7.5: the arms touch when n/10 + 7.5/10 >= 1,
+        // that is at the third response (10 * 0.25 = 2.5).
+        let mut s = InterlockingSchedule::new(10, 10.0).unwrap();
+        let _ = s.step(0.0, None).unwrap();
+        assert_eq!(s.current_requirement(7.5), 3);
+        assert!(!respond(&mut s, 7.5).reinforced);
+        assert!(!respond(&mut s, 7.5).reinforced);
+        assert!(respond(&mut s, 7.5).reinforced);
+    }
+
+    #[test]
+    fn requirement_never_falls_below_one() {
+        // R_0=10, T=10, t=9.95: 10 * 0.005 = 0.05 rounds up to 1.
+        let mut s = InterlockingSchedule::new(10, 10.0).unwrap();
+        let _ = s.step(0.0, None).unwrap();
+        assert_eq!(s.current_requirement(9.95), 1);
     }
 
     #[test]
@@ -247,5 +276,102 @@ mod tests {
             s.step(4.0, Some(&ev)),
             Err(ContingencyError::State(_))
         ));
+    }
+
+    #[test]
+    fn requirement_at_an_exact_integer_value() {
+        // 10 * (1 - 8/10) is 1.9999999999999996 in floating point.
+        let mut s = InterlockingSchedule::new(10, 10.0).unwrap();
+        let _ = s.step(0.0, None).unwrap();
+        assert_eq!(s.current_requirement(8.0), 2);
+        assert!(!respond(&mut s, 8.0).reinforced);
+        assert!(respond(&mut s, 8.0).reinforced);
+    }
+
+    #[test]
+    fn requirement_at_an_exact_integer_value_with_decimal_times() {
+        for (anchor, now, expected) in [
+            (0.0, 0.1, 9),
+            (0.0, 0.8, 2),
+            (0.1, 0.5, 6),
+            (0.1, 0.9, 2),
+            (3.7, 3.8, 9),
+        ] {
+            let mut s = InterlockingSchedule::new(10, 1.0).unwrap();
+            let _ = s.step(anchor, None).unwrap();
+            assert_eq!(s.current_requirement(now), expected, "{anchor} {now}");
+        }
+    }
+
+    #[test]
+    fn requirement_matches_formula_for_integer_times() {
+        for r0 in 1..=60_u64 {
+            for t in 1..=60_u64 {
+                let mut s = InterlockingSchedule::new(r0, t as f64).unwrap();
+                let _ = s.step(0.0, None).unwrap();
+                for elapsed in 0..=t {
+                    let expected = (r0 * (t - elapsed)).div_ceil(t).max(1);
+                    assert_eq!(s.current_requirement(elapsed as f64), expected);
+                }
+            }
+        }
+    }
+
+    #[test]
+    fn requirement_is_exact_where_floating_point_rounds_up_past_it() {
+        // (4.1 - 0.1) is 3.9999999999999996 in floating point, so
+        // ceil(10 * (1 - 0.39999999999999997)) would be 7.
+        let mut s = InterlockingSchedule::new(10, 10.0).unwrap();
+        let _ = s.step(0.1, None).unwrap();
+        assert_eq!(s.current_requirement(4.1), 6);
+    }
+
+    #[test]
+    fn requirement_compares_the_window_exactly() {
+        // 0.4 - 0.1 is 0.30000000000000004 in floating point, equal to T,
+        // but the decimal elapsed time 0.3 is below T.
+        let mut s =
+            InterlockingSchedule::new(1_000_000_000_000_000_000, 0.300_000_000_000_000_04).unwrap();
+        let _ = s.step(0.1, None).unwrap();
+        assert_eq!(s.current_requirement(0.4), 134);
+        let mut s = InterlockingSchedule::new(10, 1.860_251_638_202_274_7e-9).unwrap();
+        let _ = s.step(5_961_858.291_588_373, None).unwrap();
+        assert_eq!(s.current_requirement(5_961_858.291_588_374), 5);
+    }
+
+    #[test]
+    fn requirement_before_any_step_is_initial_ratio() {
+        let s = InterlockingSchedule::new(10, 10.0).unwrap();
+        assert_eq!(s.current_requirement(3.0), 10);
+        assert_eq!(s.current_requirement(f64::INFINITY), 10);
+        assert_eq!(s.current_requirement(f64::NAN), 10);
+    }
+
+    #[test]
+    fn requirement_for_infinite_nan_and_earlier_times() {
+        let mut s = InterlockingSchedule::new(10, 10.0).unwrap();
+        let _ = s.step(5.0, None).unwrap();
+        assert_eq!(s.current_requirement(f64::INFINITY), 1);
+        assert_eq!(s.current_requirement(f64::NAN), 1);
+        assert_eq!(s.current_requirement(4.0), 10);
+    }
+
+    #[test]
+    fn requirement_is_one_when_elapsed_rounds_below_decay_time() {
+        let mut s =
+            InterlockingSchedule::new(1_000_000_000_000, 2.329_749_513_592_393_2e-8).unwrap();
+        let _ = s.step(655_408.571_420_871_2, None).unwrap();
+        assert_eq!(s.current_requirement(655_408.571_420_894_5), 1);
+    }
+
+    #[test]
+    fn requirement_is_exact_beyond_128_bits() {
+        // The shortest positive f64 has elapsed, so the requirement is just
+        // below R_0 and rounds up to R_0.
+        let mut s = InterlockingSchedule::new(u64::MAX, f64::MAX).unwrap();
+        let _ = s.step(0.0, None).unwrap();
+        assert_eq!(s.current_requirement(0.0), u64::MAX);
+        assert_eq!(s.current_requirement(5e-324), u64::MAX);
+        assert_eq!(s.current_requirement(f64::MAX), 1);
     }
 }
