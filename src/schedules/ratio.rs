@@ -109,6 +109,10 @@ impl Schedule for FR {
         self.count = 0;
         self.last_now = None;
     }
+
+    fn tells_set_up(&self) -> bool {
+        true
+    }
 }
 
 /// Continuous Reinforcement — factory returning `FR(1)`.
@@ -276,6 +280,10 @@ impl Schedule for VR {
         self.count = 0;
         self.last_now = None;
     }
+
+    fn tells_set_up(&self) -> bool {
+        true
+    }
 }
 
 /// Random-Ratio schedule: each response reinforced with probability `p`.
@@ -363,6 +371,10 @@ impl Schedule for RR {
     /// Go on with the draws: each response is an independent draw.
     fn restart(&mut self, _now: f64, _reinforced: bool) {
         self.last_now = None;
+    }
+
+    fn tells_set_up(&self) -> bool {
+        true
     }
 }
 

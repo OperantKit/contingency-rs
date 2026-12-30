@@ -236,6 +236,10 @@ impl Schedule for Percentile {
         self.last_response_time = None;
         self.last_now = None;
     }
+
+    fn tells_set_up(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

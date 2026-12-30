@@ -122,6 +122,31 @@ impl Mixed {
         Ok(self)
     }
 
+    /// Keep a component whose time is over until the reinforcer of a delay
+    /// in progress, as
+    /// [`Multiple::with_delay_finished`](super::Multiple::with_delay_finished)
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] if a component cannot tell.
+    pub fn with_delay_finished(mut self) -> Result<Self> {
+        self.alternation.set_finish_delay()?;
+        Ok(self)
+    }
+
+    /// Cancel a reinforcer that was set up and not obtained, as
+    /// [`Multiple::with_unobtained_cancelled`](super::Multiple::with_unobtained_cancelled)
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] if a component cannot tell.
+    pub fn with_unobtained_cancelled(mut self) -> Result<Self> {
+        self.alternation.set_cancel_unobtained()?;
+        Ok(self)
+    }
+
     /// Stop the clocks of the schedule for `duration` after each
     /// reinforcer it delivers, as
     /// [`Multiple::with_reinforcer_duration`](super::Multiple::with_reinforcer_duration)
@@ -172,6 +197,18 @@ impl Mixed {
     /// [`Mixed::per_session`] times.
     pub fn is_finished(&self) -> bool {
         self.alternation.is_finished()
+    }
+
+    /// Whether a component goes on until the reinforcer of a delay in
+    /// progress.
+    pub fn finishes_delay(&self) -> bool {
+        self.alternation.finishes_delay()
+    }
+
+    /// Whether a reinforcer that was not obtained is cancelled at the end
+    /// of a presentation.
+    pub fn cancels_unobtained(&self) -> bool {
+        self.alternation.cancels_unobtained()
     }
 
     /// How long the clocks stop after a reinforcer of each component, if

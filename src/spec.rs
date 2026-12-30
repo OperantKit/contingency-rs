@@ -420,6 +420,8 @@ struct AlternationParams {
     random_order: Option<Option<u64>>,
     max_in_a_row: Option<u32>,
     per_session: Option<u32>,
+    finish_delay: bool,
+    cancel_unobtained: bool,
 }
 
 fn alternation_params(p: &Params<'_>, components: usize) -> Result<AlternationParams> {
@@ -456,7 +458,23 @@ fn alternation_params(p: &Params<'_>, components: usize) -> Result<AlternationPa
         random_order,
         max_in_a_row: p.opt_u32("max_in_a_row")?,
         per_session: p.opt_u32("per_session")?,
+        finish_delay: is_second(p, "at_end", ["cut", "finish"])?,
+        cancel_unobtained: is_second(p, "unobtained", ["keep", "cancel"])?,
     })
+}
+
+/// Whether `key` names the second of two `choices`. The first is the
+/// default.
+fn is_second(p: &Params<'_>, key: &str, choices: [&str; 2]) -> Result<bool> {
+    match p.opt_str(key)? {
+        None => Ok(false),
+        Some(value) if value == choices[0] => Ok(false),
+        Some(value) if value == choices[1] => Ok(true),
+        Some(other) => Err(config(format!(
+            "{}.{key} must be {:?} or {:?}, got {other:?}",
+            p.ty, choices[0], choices[1]
+        ))),
+    }
 }
 
 fn build_multiple(p: &Params<'_>) -> Result<Multiple> {
@@ -480,6 +498,12 @@ fn build_multiple(p: &Params<'_>) -> Result<Multiple> {
     if let Some(presentations) = params.per_session {
         mult = mult.with_per_session(presentations)?;
     }
+    if params.finish_delay {
+        mult = mult.with_delay_finished()?;
+    }
+    if params.cancel_unobtained {
+        mult = mult.with_unobtained_cancelled()?;
+    }
     Ok(mult)
 }
 
@@ -500,6 +524,12 @@ fn build_mixed(p: &Params<'_>) -> Result<Mixed> {
     }
     if let Some(presentations) = params.per_session {
         mixed = mixed.with_per_session(presentations)?;
+    }
+    if params.finish_delay {
+        mixed = mixed.with_delay_finished()?;
+    }
+    if params.cancel_unobtained {
+        mixed = mixed.with_unobtained_cancelled()?;
     }
     Ok(mixed)
 }

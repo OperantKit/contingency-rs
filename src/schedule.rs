@@ -103,6 +103,35 @@ pub trait Schedule: Send {
         None
     }
 
+    /// Whether the schedule can tell what a component of
+    /// [`crate::schedules::Multiple`] has to tell at the end of its time:
+    /// whether a reinforcer is on its way ([`Schedule::is_delaying`]), and
+    /// how to take back one that is set up ([`Schedule::cancel_set_up`]).
+    /// The default is `false`, and `Multiple` and `Mixed` then refuse the
+    /// settings that ask for it.
+    fn tells_set_up(&self) -> bool {
+        false
+    }
+
+    /// Whether the schedule reinforces without a response (FT, VT, RT and
+    /// DRO, and sequences of them). As the last links of a chain or tandem
+    /// schedule these are a delay of reinforcement.
+    fn needs_no_response(&self) -> bool {
+        false
+    }
+
+    /// Whether the response requirement has been met and the reinforcer
+    /// comes after a delay, without another response.
+    fn is_delaying(&self) -> bool {
+        false
+    }
+
+    /// Cancel a reinforcer that is set up at `now` and has not been
+    /// delivered: an interval that has run out, or a delay in progress.
+    /// The next cycle starts at `now`. An interval that is still running
+    /// is left as it is. The default does nothing.
+    fn cancel_set_up(&mut self, _now: f64) {}
+
     /// The observable state of the schedule after the last step.
     ///
     /// Read-only: calling it changes nothing. The default is empty.
@@ -171,6 +200,22 @@ impl<T: Schedule + ?Sized> Schedule for Box<T> {
 
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {
         (**self).probe_response(now, event)
+    }
+
+    fn tells_set_up(&self) -> bool {
+        (**self).tells_set_up()
+    }
+
+    fn needs_no_response(&self) -> bool {
+        (**self).needs_no_response()
+    }
+
+    fn is_delaying(&self) -> bool {
+        (**self).is_delaying()
+    }
+
+    fn cancel_set_up(&mut self, now: f64) {
+        (**self).cancel_set_up(now)
     }
 
     fn state(&self) -> BTreeMap<String, MetaValue> {

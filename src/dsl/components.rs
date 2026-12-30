@@ -1,9 +1,9 @@
 //! `@components`: how `Mult` or `Mix` presents its components.
 //!
 //! The expression says which schedules alternate and leaves open when they
-//! change. The annotation says that. `duration`, `order`, `max_in_a_row` and
-//! `per_session` go to [`Multiple`](crate::schedules::Multiple) and
-//! [`Mixed`](crate::schedules::Mixed); the other parameters are refused.
+//! change. The annotation says that, and its parameters go to
+//! [`Multiple`](crate::schedules::Multiple) and
+//! [`Mixed`](crate::schedules::Mixed).
 
 use std::cell::{Cell, RefCell};
 
@@ -23,6 +23,10 @@ pub(super) struct Presentation {
     pub(super) random: bool,
     pub(super) max_in_a_row: Option<u32>,
     pub(super) per_session: Option<u32>,
+    /// `at_end="finish"`.
+    pub(super) finish: bool,
+    /// `unobtained="cancel"`.
+    pub(super) cancel: bool,
     /// Time left out after a reinforcer of each component.
     pub(super) reinforcers: Option<Vec<Time>>,
 }
@@ -81,6 +85,9 @@ impl<'a> Components<'a> {
                 "@components per_session on a Mult or Mix that is not the whole schedule",
             ));
         }
+        if presentation.finish {
+            self.check_finish()?;
+        }
         if self.first.replace(false) {
             presentation.reinforcers = self.reinforcers(target)?;
         }
@@ -90,6 +97,22 @@ impl<'a> Components<'a> {
 
     fn is_whole(&self, target: &ScheduleExpr) -> bool {
         std::ptr::eq(target, bare(self.root))
+    }
+
+    /// `at_end="finish"` keeps a component until its reinforcer is over. The
+    /// schedules know how long that is only when it stops their clocks.
+    fn check_finish(&self) -> Result<()> {
+        let runs_on =
+            |a: &Annotation| is_reinforcer(a) && param(a, "duration").is_some() && !stops_clock(a);
+        let mut found = self.program.iter().any(runs_on);
+        any_annotation(self.root, &mut |a| found |= runs_on(a))?;
+        if found {
+            return Err(unrepresentable(
+                "@components at_end=\"finish\" with a @reinforcer(duration=) that does not stop the \
+                 clock: write clock_resume=\"post_consumption\"",
+            ));
+        }
+        Ok(())
     }
 
     /// The settings for the `Mult` or `Mix` being translated.
@@ -287,6 +310,15 @@ fn time(value: &AnnotationValue) -> Option<Time> {
     }
 }
 
+const PARAMETERS: [&str; 6] = [
+    "duration",
+    "order",
+    "max_in_a_row",
+    "per_session",
+    "at_end",
+    "unobtained",
+];
+
 fn read(annotation: &Annotation, program: &[Annotation]) -> Result<Presentation> {
     let empty = Default::default();
     let params = annotation.params.as_ref().unwrap_or(&empty);
@@ -296,7 +328,7 @@ fn read(annotation: &Annotation, program: &[Annotation]) -> Result<Presentation>
     let refused: Vec<&str> = params
         .keys()
         .map(String::as_str)
-        .filter(|key| !["duration", "order", "max_in_a_row", "per_session"].contains(key))
+        .filter(|key| !PARAMETERS.contains(key))
         .collect();
     if !refused.is_empty() {
         return Err(unrepresentable(format!(
@@ -319,16 +351,7 @@ fn read(annotation: &Annotation, program: &[Annotation]) -> Result<Presentation>
             }
         },
     };
-    let random = match params.get("order") {
-        None => false,
-        Some(AnnotationValue::Str(s)) if s == "fixed" => false,
-        Some(AnnotationValue::Str(s)) if s == "random" => true,
-        Some(other) => {
-            return Err(config(format!(
-                "@components order must be \"fixed\" or \"random\", got {other:?}"
-            )))
-        }
-    };
+    let random = is_second(annotation, "order", ["fixed", "random"])?;
     let max_in_a_row = count(annotation, "max_in_a_row")?;
     if max_in_a_row.is_some() && !random {
         return Err(config("@components max_in_a_row needs order=\"random\""));
@@ -338,8 +361,23 @@ fn read(annotation: &Annotation, program: &[Annotation]) -> Result<Presentation>
         random,
         max_in_a_row,
         per_session: count(annotation, "per_session")?,
+        finish: is_second(annotation, "at_end", ["cut", "finish"])?,
+        cancel: is_second(annotation, "unobtained", ["keep", "cancel"])?,
         reinforcers: None,
     })
+}
+
+/// Whether `key` names the second of two `choices`. The first is what the
+/// schedules do when it is left out.
+fn is_second(annotation: &Annotation, key: &str, choices: [&str; 2]) -> Result<bool> {
+    match param(annotation, key) {
+        None => Ok(false),
+        Some(AnnotationValue::Str(s)) if choices.contains(&s.as_str()) => Ok(s == choices[1]),
+        Some(other) => Err(config(format!(
+            "@components {key} must be {:?} or {:?}, got {other:?}",
+            choices[1], choices[0]
+        ))),
+    }
 }
 
 /// An integer parameter of at least 1.

@@ -193,6 +193,19 @@ impl ComponentClocks {
         }
     }
 
+    /// Cancel what is set up in `component` (at `index`) at `now`.
+    fn cancel_set_up(&self, index: usize, component: &mut dyn Schedule, now: f64) {
+        component.cancel_set_up(now - self.offsets[index]);
+    }
+
+    /// `component` (at `index`), which is not active, starts its next cycle
+    /// when it is entered.
+    fn abandon(&mut self, index: usize, component: &mut dyn Schedule) {
+        component.restart(0.0, false);
+        self.stopped[index] = 0.0;
+        self.unused[index] = true;
+    }
+
     /// The compound delivers a reinforcer at `now`.
     pub(crate) fn deliver(&mut self, now: f64) {
         self.last_reinforcer = Some(now);
@@ -228,6 +241,33 @@ impl ComponentClocks {
         self.deliver(now);
         components[first].activate(0.0, Some(0.0));
     }
+}
+
+/// Whether the links from `active` on are a delay of reinforcement: they
+/// need no response, and the links before them have been completed.
+fn links_are_delaying(links: &[Box<dyn Schedule>], active: usize) -> bool {
+    let rest = &links[active..];
+    (active > 0 && rest.iter().all(|link| link.needs_no_response()))
+        || (rest.len() == 1 && rest[0].is_delaying())
+}
+
+/// Cancel the reinforcer that is set up at `now` in a chain of `links`:
+/// the delay in progress, or the last interval before the delay. Returns
+/// whether the chain goes back to its first link.
+fn cancel_in_links(
+    links: &mut [Box<dyn Schedule>],
+    active: usize,
+    clocks: &ComponentClocks,
+    now: f64,
+) -> bool {
+    if links_are_delaying(links, active) {
+        return true;
+    }
+    let (done, rest) = links.split_at_mut(active + 1);
+    if rest.iter().all(|link| link.needs_no_response()) {
+        clocks.cancel_set_up(active, done[active].as_mut(), now);
+    }
+    false
 }
 
 // ---------------------------------------------------------------------
@@ -285,6 +325,14 @@ pub(crate) struct Alternation {
     finished: bool,
     /// Stop every clock while a reinforcer is presented.
     presentation: Option<Presentation>,
+    /// Keep a component whose time is over until the reinforcer of a
+    /// delay in progress.
+    finish_delay: bool,
+    /// The reinforcer that a component was kept for came at this time.
+    kept_until: Option<f64>,
+    /// Cancel at the end of a presentation what was set up and not
+    /// obtained.
+    cancel_unobtained: bool,
 }
 
 impl fmt::Debug for Multiple {
@@ -407,6 +455,47 @@ impl Multiple {
         Ok(self)
     }
 
+    /// Keep a component whose time is over during a delay of reinforcement
+    /// until the reinforcer is delivered. The next component's time starts
+    /// there. Without this the component ends at once, and the rest of the
+    /// delay runs when the component comes back.
+    ///
+    /// Podlesnik et al. (2006) held components "until after the hopper
+    /// presentation". A delay of reinforcement is what
+    /// [`Schedule::is_delaying`] tells: the response requirement has been
+    /// met and the reinforcer comes without another response, as in the FT
+    /// link of `tandem VI FT`. An interval that has run out waits for a
+    /// response and does not keep the component. The time of a reinforcer
+    /// itself is left out with [`Multiple::with_reinforcer_duration`].
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] if a component is of a type
+    /// that cannot tell ([`Schedule::tells_set_up`]).
+    pub fn with_delay_finished(mut self) -> Result<Self> {
+        self.alternation.set_finish_delay()?;
+        Ok(self)
+    }
+
+    /// Cancel at the end of a presentation a reinforcer that was set up and
+    /// not obtained: an interval that ran out without a response, or a
+    /// delay that was cut. The next interval starts with the next
+    /// presentation of the component. An interval that has not run out goes
+    /// on from where it was, as it does without this setting; without it,
+    /// the reinforcer is held for the next presentation.
+    ///
+    /// Both are in use: Podlesnik et al. (2006) held the reinforcers,
+    /// Lattal (1972) cancelled them at the end of the component.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] if a component is of a type
+    /// that cannot tell ([`Schedule::tells_set_up`]).
+    pub fn with_unobtained_cancelled(mut self) -> Result<Self> {
+        self.alternation.set_cancel_unobtained()?;
+        Ok(self)
+    }
+
     /// Stop the clocks of the schedule for `duration` after each
     /// reinforcer it delivers: the periods of
     /// [`Multiple::with_component_duration`] and the clocks of the
@@ -482,6 +571,18 @@ impl Multiple {
     /// [`Multiple::per_session`] times.
     pub fn is_finished(&self) -> bool {
         self.alternation.is_finished()
+    }
+
+    /// Whether a component goes on until the reinforcer of a delay in
+    /// progress.
+    pub fn finishes_delay(&self) -> bool {
+        self.alternation.finishes_delay()
+    }
+
+    /// Whether a reinforcer that was not obtained is cancelled at the end
+    /// of a presentation.
+    pub fn cancels_unobtained(&self) -> bool {
+        self.alternation.cancels_unobtained()
     }
 }
 
@@ -567,6 +668,9 @@ impl Alternation {
             order,
             finished: false,
             presentation: None,
+            finish_delay: false,
+            kept_until: None,
+            cancel_unobtained: false,
         }
     }
 
@@ -615,6 +719,30 @@ impl Alternation {
         self.active_index = self.order.begin();
     }
 
+    /// See [`Multiple::with_delay_finished`].
+    pub(crate) fn set_finish_delay(&mut self) -> Result<()> {
+        self.check_tells_set_up("at_end \"finish\"")?;
+        self.finish_delay = true;
+        Ok(())
+    }
+
+    /// See [`Multiple::with_unobtained_cancelled`].
+    pub(crate) fn set_cancel_unobtained(&mut self) -> Result<()> {
+        self.check_tells_set_up("unobtained \"cancel\"")?;
+        self.cancel_unobtained = true;
+        Ok(())
+    }
+
+    fn check_tells_set_up(&self, setting: &str) -> Result<()> {
+        match self.components.iter().position(|c| !c.tells_set_up()) {
+            None => Ok(()),
+            Some(i) => Err(ContingencyError::Config(format!(
+                "{setting}: component {i} is of a type that cannot tell whether a \
+                 reinforcer is set up"
+            ))),
+        }
+    }
+
     /// See [`Multiple::with_reinforcer_durations`].
     pub(crate) fn set_reinforcer_durations(&mut self, durations: Vec<f64>) -> Result<()> {
         if durations.len() != self.components.len() {
@@ -653,6 +781,14 @@ impl Alternation {
         self.finished
     }
 
+    pub(crate) fn finishes_delay(&self) -> bool {
+        self.finish_delay
+    }
+
+    pub(crate) fn cancels_unobtained(&self) -> bool {
+        self.cancel_unobtained
+    }
+
     pub(crate) fn reinforcer_durations(&self) -> Option<&[f64]> {
         self.presentation.as_ref().map(|p| p.durations.as_slice())
     }
@@ -665,6 +801,8 @@ impl Alternation {
             .field("random_order", &self.is_random_order())
             .field("max_in_a_row", &self.max_in_a_row())
             .field("per_session", &self.per_session())
+            .field("finish_delay", &self.finish_delay)
+            .field("cancel_unobtained", &self.cancel_unobtained)
             .field("reinforcer_durations", &self.reinforcer_durations());
     }
 
@@ -685,6 +823,11 @@ impl Alternation {
     /// The presentation of the active component ends at `now`, on the
     /// clock without the reinforcers.
     fn end_presentation(&mut self, now: f64) {
+        if self.cancel_unobtained {
+            let index = self.active_index;
+            self.clocks
+                .cancel_set_up(index, self.components[index].as_mut(), now);
+        }
         match self.order.next(self.active_index) {
             Some(next) => self.enter(next, now),
             None => self.finished = true,
@@ -698,14 +841,31 @@ impl Alternation {
         let Some(duration) = self.component_duration else {
             return;
         };
+        if let Some(end) = self.kept_until.take() {
+            self.period_origin = end;
+            self.periods_ended = 0;
+            self.end_presentation(end);
+        }
         while !self.finished {
             let end = self.period_origin + (self.periods_ended + 1) as f64 * duration;
-            if now + TIME_TOL < end {
+            if now + TIME_TOL < end || self.waits_for_reinforcer() {
                 return;
             }
             self.periods_ended += 1;
             self.end_presentation(end);
         }
+    }
+
+    /// Whether the component in force goes on after its time is over.
+    fn waits_for_reinforcer(&self) -> bool {
+        self.finish_delay && self.components[self.active_index].is_delaying()
+    }
+
+    /// Whether the time of the component in force is over at `now`.
+    fn is_over(&self, now: f64) -> bool {
+        self.component_duration.is_some_and(|duration| {
+            now + TIME_TOL >= self.period_origin + (self.periods_ended + 1) as f64 * duration
+        })
     }
 
     /// Step the component in force. Returns its index with the outcome, or
@@ -749,6 +909,10 @@ impl Alternation {
             self.clocks.deliver(clock - presented);
             if self.component_duration.is_none() {
                 self.end_presentation(clock);
+            } else if self.is_over(clock) && !self.waits_for_reinforcer() {
+                // The component was kept for this reinforcer. It stays in
+                // force while the reinforcer is presented.
+                self.kept_until = Some(clock);
             }
         } else {
             inner.reinforcer = None;
@@ -778,6 +942,15 @@ impl Alternation {
             );
             state.insert("finished".to_string(), MetaValue::Bool(self.finished));
         }
+        if self.finish_delay {
+            state.insert("at_end".to_string(), MetaValue::Str("finish".to_string()));
+        }
+        if self.cancel_unobtained {
+            state.insert(
+                "unobtained".to_string(),
+                MetaValue::Str("cancel".to_string()),
+            );
+        }
         if let Some(duration) = self.component_duration {
             state.insert("component_duration".to_string(), MetaValue::Float(duration));
         }
@@ -793,6 +966,7 @@ impl Alternation {
     pub(crate) fn reset(&mut self) {
         self.begin();
         self.finished = false;
+        self.kept_until = None;
         self.last_now = None;
         self.period_origin = 0.0;
         self.periods_ended = 0;
@@ -811,6 +985,7 @@ impl Alternation {
     pub(crate) fn restart(&mut self, now: f64) {
         self.active_index = self.order.begin();
         self.finished = false;
+        self.kept_until = None;
         self.last_now = None;
         if let Some(p) = self.presentation.as_mut() {
             // A reinforcer this schedule has just delivered goes on.
@@ -1069,6 +1244,27 @@ impl Schedule for Chained {
             since_reinforcer,
         );
     }
+
+    fn tells_set_up(&self) -> bool {
+        self.components.iter().all(|link| link.tells_set_up())
+    }
+
+    fn needs_no_response(&self) -> bool {
+        self.components.iter().all(|link| link.needs_no_response())
+    }
+
+    fn is_delaying(&self) -> bool {
+        links_are_delaying(&self.components, self.active_index)
+    }
+
+    fn cancel_set_up(&mut self, now: f64) {
+        let active = self.active_index;
+        if cancel_in_links(&mut self.components, active, &self.clocks, now) {
+            self.enter(0, now);
+            self.clocks
+                .abandon(active, self.components[active].as_mut());
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1253,6 +1449,27 @@ impl Schedule for Tandem {
             now,
             since_reinforcer,
         );
+    }
+
+    fn tells_set_up(&self) -> bool {
+        self.components.iter().all(|link| link.tells_set_up())
+    }
+
+    fn needs_no_response(&self) -> bool {
+        self.components.iter().all(|link| link.needs_no_response())
+    }
+
+    fn is_delaying(&self) -> bool {
+        links_are_delaying(&self.components, self.active_index)
+    }
+
+    fn cancel_set_up(&mut self, now: f64) {
+        let active = self.active_index;
+        if cancel_in_links(&mut self.components, active, &self.clocks, now) {
+            self.enter(0, now);
+            self.clocks
+                .abandon(active, self.components[active].as_mut());
+        }
     }
 }
 

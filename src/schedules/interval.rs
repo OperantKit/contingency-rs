@@ -135,6 +135,16 @@ impl Schedule for FI {
         self.withdraw_and_rearm(now);
         self.last_now = None;
     }
+
+    fn tells_set_up(&self) -> bool {
+        true
+    }
+
+    fn cancel_set_up(&mut self, now: f64) {
+        if now + TIME_TOL >= self.arm_time() {
+            self.withdraw_and_rearm(now);
+        }
+    }
 }
 
 impl ArmableSchedule for FI {
@@ -265,6 +275,16 @@ impl Schedule for VI {
         }
         self.last_now = None;
     }
+
+    fn tells_set_up(&self) -> bool {
+        true
+    }
+
+    fn cancel_set_up(&mut self, now: f64) {
+        if now + TIME_TOL >= self.arm_time() {
+            self.withdraw_and_rearm(now);
+        }
+    }
 }
 
 impl ArmableSchedule for VI {
@@ -368,6 +388,16 @@ impl Schedule for RI {
         }
         self.last_now = None;
     }
+
+    fn tells_set_up(&self) -> bool {
+        true
+    }
+
+    fn cancel_set_up(&mut self, now: f64) {
+        if now + TIME_TOL >= self.arm_time() {
+            self.withdraw_and_rearm(now);
+        }
+    }
 }
 
 impl ArmableSchedule for RI {
@@ -468,6 +498,16 @@ impl<S: ArmableSchedule> Schedule for LimitedHold<S> {
     fn restart(&mut self, now: f64, reinforced: bool) {
         self.inner.restart(now, reinforced);
         self.last_now = None;
+    }
+
+    fn tells_set_up(&self) -> bool {
+        true
+    }
+
+    fn cancel_set_up(&mut self, now: f64) {
+        if now + TIME_TOL >= self.inner.arm_time() {
+            self.inner.withdraw_and_rearm(now);
+        }
     }
 }
 

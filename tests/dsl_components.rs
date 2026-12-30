@@ -61,21 +61,13 @@ fn a_seed_repeats_the_random_order() {
     assert_ne!(every_second(&text(1), 600), every_second(&text(2), 600));
 }
 
+/// Podlesnik et al. (2006): the component is held until the hopper
+/// presentation is over, and its time leaves the presentation out.
 #[test]
-fn what_is_refused_is_named() {
-    for name in ["at_end=\"cut\"", "unobtained=\"cancel\""] {
-        let text =
-            format!("Mult(FI 5-s, EXT) @components(duration=60-s, order=\"random\", {name})");
-        let error = spec_from_dsl_str(&text).expect_err(&text);
-        assert!(matches!(error, BridgeError::Unrepresentable(_)), "{error}");
-        let message = error.to_string();
-        let key = name.split('=').next().unwrap();
-        assert!(
-            message.contains("@components") && message.contains(key),
-            "{message}"
-        );
-        assert!(!message.contains("duration"), "{message}");
-    }
+fn a_delay_in_progress_is_finished() {
+    let text = "@reinforcer(\"food\", duration=2-s, clock_resume=\"post_consumption\")\n\
+                Mult(Tand(FI 5-s, FT 3-s), EXT) @components(duration=6-s, at_end=\"finish\")";
+    assert_eq!(every_second(text, 20), (vec![8], vec![0, 10, 16]));
 }
 
 #[test]
@@ -93,6 +85,8 @@ fn malformed_annotations_are_errors() {
         "Mult(FR 2, FR 3) @components(per_session=0)".to_string(),
         "Mult(FR 2, FR 3) @components(per_session=1.5)".to_string(),
         "Mult(FR 2, FR 3) @components(per_session=\"all\")".to_string(),
+        "Mult(FR 2, FR 3) @components(at_end=\"wait\")".to_string(),
+        "Mult(FR 2, FR 3) @components(unobtained=1)".to_string(),
         "Mult(FR 2, FR 3) @components(order=\"fixed\") @components(duration=5-s)".to_string(),
         "@components(order=\"fixed\")\nMult(FR 2, FR 3) @components(duration=5-s)".to_string(),
         "FI 5-s @components(duration=60-s)".to_string(),

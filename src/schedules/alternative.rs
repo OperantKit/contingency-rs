@@ -159,6 +159,19 @@ impl Schedule for Alternative {
         self.first.activate(now, since_reinforcer);
         self.second.activate(now, since_reinforcer);
     }
+
+    fn tells_set_up(&self) -> bool {
+        self.first.tells_set_up() && self.second.tells_set_up()
+    }
+
+    fn is_delaying(&self) -> bool {
+        self.first.is_delaying() || self.second.is_delaying()
+    }
+
+    fn cancel_set_up(&mut self, now: f64) {
+        self.first.cancel_set_up(now);
+        self.second.cancel_set_up(now);
+    }
 }
 
 #[cfg(test)]

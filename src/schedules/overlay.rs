@@ -147,6 +147,18 @@ impl Schedule for Overlay {
         self.base.activate(now, since_reinforcer);
         self.punisher.activate(now, since_reinforcer);
     }
+
+    fn tells_set_up(&self) -> bool {
+        self.base.tells_set_up()
+    }
+
+    fn is_delaying(&self) -> bool {
+        self.base.is_delaying()
+    }
+
+    fn cancel_set_up(&mut self, now: f64) {
+        self.base.cancel_set_up(now);
+    }
 }
 
 #[cfg(test)]

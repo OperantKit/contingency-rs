@@ -317,6 +317,10 @@ impl Schedule for ProgressiveRatio {
         self.counter = 0;
         self.last_now = None;
     }
+
+    fn tells_set_up(&self) -> bool {
+        true
+    }
 }
 
 // ---------------------------------------------------------------------------

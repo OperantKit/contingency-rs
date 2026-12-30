@@ -218,6 +218,14 @@ impl Schedule for DRO {
     fn activate(&mut self, now: f64, _since_reinforcer: Option<f64>) {
         self.anchor.get_or_insert(now);
     }
+
+    fn tells_set_up(&self) -> bool {
+        true
+    }
+
+    fn needs_no_response(&self) -> bool {
+        true
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -297,6 +305,10 @@ impl Schedule for DRL {
     fn reset(&mut self) {
         self.last_response_time = None;
         self.last_now = None;
+    }
+
+    fn tells_set_up(&self) -> bool {
+        true
     }
 }
 
@@ -399,6 +411,10 @@ impl Schedule for DRH {
     fn reset(&mut self) {
         self.window.clear();
         self.last_now = None;
+    }
+
+    fn tells_set_up(&self) -> bool {
+        true
     }
 }
 

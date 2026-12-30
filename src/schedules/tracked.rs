@@ -50,4 +50,16 @@ impl Tracked {
     pub(crate) fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
         self.inner.activate(now, since_reinforcer);
     }
+
+    pub(crate) fn tells_set_up(&self) -> bool {
+        self.inner.tells_set_up()
+    }
+
+    pub(crate) fn is_delaying(&self) -> bool {
+        self.inner.is_delaying()
+    }
+
+    pub(crate) fn cancel_set_up(&mut self, now: f64) {
+        self.inner.cancel_set_up(now);
+    }
 }

@@ -129,6 +129,10 @@ impl Schedule for Lag {
         self.history.clear();
         self.last_now = None;
     }
+
+    fn tells_set_up(&self) -> bool {
+        true
+    }
 }
 
 #[cfg(test)]

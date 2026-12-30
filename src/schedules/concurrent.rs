@@ -830,6 +830,23 @@ impl Schedule for Concurrent {
             }
         }
     }
+
+    fn tells_set_up(&self) -> bool {
+        self.components.values().all(|s| s.tells_set_up())
+    }
+
+    /// A reinforcer that waits for the next step because another one came
+    /// first is on its way too.
+    fn is_delaying(&self) -> bool {
+        !self.deferred.is_empty() || self.components.values().any(|s| s.is_delaying())
+    }
+
+    fn cancel_set_up(&mut self, now: f64) {
+        self.deferred.clear();
+        for s in self.components.values_mut() {
+            s.cancel_set_up(now);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
