@@ -313,6 +313,11 @@ fn compound_multiple_fr_fr() {
 }
 
 #[test]
+fn compound_multiple_reinforcer_duration() {
+    run_fixture("compound/multiple_reinforcer_duration.json");
+}
+
+#[test]
 fn compound_tandem_fr_fr() {
     run_fixture("compound/tandem_fr_fr.json");
 }

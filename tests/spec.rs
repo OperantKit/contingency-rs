@@ -621,3 +621,30 @@ fn multiple_component_duration_and_random_order_are_passed_through() {
         config_error(json!({"type": "Multiple", "params": params}));
     }
 }
+
+#[test]
+fn multiple_reinforcer_duration_is_passed_through() {
+    let make = |duration: Value| {
+        json!({"type": "Multiple", "params": {
+            "components": [{"type": "FI", "params": {"interval": 1.0}}, {"type": "CRF"}],
+            "component_duration": 2.0, "reinforcer_duration": duration}})
+    };
+    // Responses at 0.5 .. 6.0. FI 1 at 1.0; with a 1.5-s reinforcer the
+    // component goes on from 2.5 to 3.5, and CRF reinforces there.
+    let mut s = build(make(json!(1.5)));
+    assert_eq!(reinforced_at(&run(&mut *s, &responses(12))), vec![1, 6, 9]);
+    let mut s = build(make(json!([1.5, 0])));
+    assert_eq!(
+        reinforced_at(&run(&mut *s, &responses(12))),
+        vec![1, 6, 7, 8, 9, 10]
+    );
+    for bad in [
+        json!("1"),
+        json!(-1),
+        json!([1.0]),
+        json!([1.0, "2"]),
+        json!(true),
+    ] {
+        config_error(make(bad));
+    }
+}

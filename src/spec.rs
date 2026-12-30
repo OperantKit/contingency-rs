@@ -46,6 +46,9 @@
 //!   [`Multiple::with_component_duration`]) and `order`, `"cyclic"`
 //!   (default) or `"random"` ([`Multiple::with_random_order`]); `seed`
 //!   pins the random order and is rejected with the cyclic order.
+//!   `reinforcer_duration`, a number or an array with one number per
+//!   component, stops the clocks while a reinforcer is presented
+//!   ([`Multiple::with_reinforcer_duration`]).
 //! * `ProbabilisticReversal` takes `iti` and optionally the other fields
 //!   of [`ReversalConfig`] under their names, except that the omission
 //!   rule is the boolean `omission_resets_count` (default `false`,
@@ -416,6 +419,25 @@ fn build_multiple(p: &Params<'_>) -> Result<Multiple> {
     if let Some(duration) = p.opt_f64("component_duration")? {
         mult = mult.with_component_duration(duration)?;
     }
+    mult = match p.get("reinforcer_duration") {
+        None => mult,
+        Some(v) => match (v.as_f64(), v.as_array()) {
+            (Some(duration), _) => mult.with_reinforcer_duration(duration)?,
+            (None, Some(list)) => {
+                let durations: Option<Vec<f64>> = list.iter().map(Value::as_f64).collect();
+                mult.with_reinforcer_durations(durations.ok_or_else(|| {
+                    p.wrong_type("reinforcer_duration", "a number or an array of numbers", v)
+                })?)?
+            }
+            (None, None) => {
+                return Err(p.wrong_type(
+                    "reinforcer_duration",
+                    "a number or an array of numbers",
+                    v,
+                ))
+            }
+        },
+    };
     let seed = p.opt_u64("seed")?;
     match p.opt_str("order")?.unwrap_or("cyclic") {
         "cyclic" if seed.is_some() => {

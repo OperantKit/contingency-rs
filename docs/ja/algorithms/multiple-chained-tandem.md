@@ -7,6 +7,13 @@
 Ferster, C. B., & Skinner, B. F. (1957). *Schedules of reinforcement*.
 Appleton-Century-Crofts.
 
+Harper, D. N., & McLean, A. P. (1992). Resistance to change and the law
+of effect. *JEAB*, 57(3), 317-337. https://doi.org/10.1901/jeab.1992.57-317
+
+Igaki, T., & Sakagami, T. (2004). Resistance to change in goldfish.
+*Behavioural Processes*, 66(2), 139-152.
+https://doi.org/10.1016/j.beproc.2004.01.009
+
 Kelleher, R. T., & Gollub, L. R. (1962). A review of positive
 conditioned reinforcement. *JEAB*, 5(4 Suppl), 543-597.
 https://doi.org/10.1901/jeab.1962.5-s543
@@ -41,7 +48,7 @@ Ferster & Skinner, 1957)。自分の時計を始めるスケジュール (FT・V
 
 ## `Multiple` (`mult`)
 
-コンポーネントが交替で働き、それぞれが独自の S^D を持つ。交替のしかたは 2 つの設定で決まる:
+コンポーネントが交替で働き、それぞれが独自の S^D を持つ。交替のしかたは 2 つの設定で決まり、3 つ目の設定で強化子の時間を計時から除く:
 
 - **いつ替わるか。** 既定では、活性コンポーネント上での強化が一次強化子を供給し、
   次の step から次のコンポーネントが活性になる。`component_duration = d` を与えると、
@@ -54,6 +61,14 @@ Ferster & Skinner, 1957)。自分の時計を始めるスケジュール (FT・V
   直前に離れたものも含めた全コンポーネントから等確率で引くので、同じコンポーネントが続くこと
   もある。Ferster and Skinner (1957) はコンポーネントが「たいていは無作為に」交替すると定義している。
   種で順序が決まり、リセットで同じ順序を繰り返す。最初のコンポーネントは常に 0。
+- **強化子の間に時計を止めるか。** 既定では止めないので、長さ `d` のコンポーネントには強化子の時間も
+  入る。`reinforcer_duration = r` を与えると、強化子のたびに、期間とコンポーネントの時計が `r` のあいだ止まる。
+  コンポーネントは強化子の時間を除いて `d` 続き、次の間隔は強化子が終わってから始まり、強化子の間の
+  反応はコンポーネントに渡さない。Harper and McLean (1992) と Igaki and Sakagami (2004) は両方のタイマーを
+  止めた。`r` はコンポーネントごとに変えられる (Harper and McLean では 2 秒と 6 秒)。コンポーネントの側の設定は
+  要らないので、FT だけでなく FI・VI・FR でも効く。`step` に渡す時刻から強化子の時間を既に除いているとき、
+  または完了しても強化子が出ない `Multiple` (最後でないリンク、二次スケジュールの単位) では使わないこと。
+  `Multiple` を入れ子にするときは、どれか 1 つだけに与える。
 
 ### 状態
 
@@ -66,12 +81,17 @@ Ferster & Skinner, 1957)。自分の時計を始めるスケジュール (FT・V
 | `component_duration` | float? (時間で替えるとき) |
 | `period_origin`, `periods_ended` | float, int (時間で替えるとき。期間は `period_origin + k * d` で終わる) |
 | `order` | 循環、または種つきの無作為 |
+| `reinforcer_duration` | list[float]? (コンポーネントごとに 1 つ) |
+| `until`, `left_out` | float, float (直前の強化子の終わり。これまでの強化子の時間の合計) |
 
 ### Step 擬似コード
 
 ```
 fn step(now, event):
     // 単調 + イベント検証
+    if now < until:                            // 強化子の提示中
+        return Outcome::unreinforced_with_meta({"current_component": stimuli[active]})
+    now = now - left_out                       // reinforcer_duration が無ければ 0
     if component_duration is d:
         while now >= (end = period_origin + (periods_ended + 1) * d):  // TIME_TOL の範囲で
             periods_ended += 1
@@ -81,6 +101,8 @@ fn step(now, event):
     meta = dict(inner.meta)
     meta["current_component"] = stim
     if inner.reinforced:
+        if reinforcer_duration is r:
+            until = 元の now + r[active]; left_out += r[active]
         if component_duration is None:
             active = next()
         return Outcome::reinforced_with_meta(inner.reinforcer, meta)
@@ -94,7 +116,7 @@ fn step(now, event):
 - `active = 0`
 - すべてのコンポーネントをリセット。
 - `last_now = None`
-- `period_origin = 0`、`periods_ended = 0`。無作為の順は種から始め直す。外側の複合が `now` で restart したときは `period_origin = now` とし、無作為の順はそのまま続ける。
+- `period_origin = 0`、`periods_ended = 0`、`left_out = 0`。無作為の順は種から始め直す。外側の複合が `now` で restart したときは `period_origin = now` とし、無作為の順はそのまま続ける。`reinforcer_duration` があれば、時計はその強化子が終わってから動き始める。
 
 ## `Chained` (`chain`)
 
@@ -152,7 +174,7 @@ fn step(now, event):
 
 ## 決定性
 
-コンポーネントの決定性を継承する。複合自体に RNG はない。
+コンポーネントの決定性を継承する。複合自体の RNG は `Multiple` の無作為な順だけで、種で決まる。
 
 ## Swift オリジナルとの差異
 

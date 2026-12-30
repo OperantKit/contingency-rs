@@ -7,6 +7,13 @@
 Ferster, C. B., & Skinner, B. F. (1957). *Schedules of reinforcement*.
 Appleton-Century-Crofts.
 
+Harper, D. N., & McLean, A. P. (1992). Resistance to change and the law
+of effect. *JEAB*, 57(3), 317-337. https://doi.org/10.1901/jeab.1992.57-317
+
+Igaki, T., & Sakagami, T. (2004). Resistance to change in goldfish.
+*Behavioural Processes*, 66(2), 139-152.
+https://doi.org/10.1016/j.beproc.2004.01.009
+
 Kelleher, R. T., & Gollub, L. R. (1962). A review of positive
 conditioned reinforcement. *JEAB*, 5(4 Suppl), 543-597.
 https://doi.org/10.1901/jeab.1962.5-s543
@@ -45,7 +52,7 @@ clock goes back to 0, and the first component's clock runs from `now`.
 
 ## `Multiple` (`mult`)
 
-Components take turns, each with its own S^D. Two settings decide how:
+Components take turns, each with its own S^D. Two settings decide how, and a third leaves the reinforcers out of the times:
 
 - **When the component changes.** By default, reinforcement on the
   active component delivers a primary reinforcer and makes the next
@@ -65,6 +72,19 @@ Components take turns, each with its own S^D. Two settings decide how:
   define the components as alternating "usually at random". A seed pins
   the order and reset replays it. The first component is always
   component 0.
+- **Whether the clocks stop during a reinforcer.** By default they run
+  on, so a component of `d` holds its reinforcers. With
+  `reinforcer_duration = r`, the periods and the clocks of the components
+  stop for `r` after each reinforcer: a component lasts `d` without the
+  time of its reinforcers, the next interval starts when the reinforcer is
+  over, and a response during it is not passed on. Harper and McLean (1992)
+  and Igaki and Sakagami (2004) stopped both timers. `r` can differ between
+  components (2 s and 6 s in Harper and McLean). The components need no
+  setting, so it works for FI, VI and FR as for FT. Do not use it when the
+  times passed to `step` already leave the reinforcers out, or on a
+  `Multiple` whose completion delivers no reinforcer (a link that is not
+  the last, the unit of a second-order schedule). In nested `Multiple`
+  schedules, set it on one of them only.
 
 ### State
 
@@ -77,12 +97,17 @@ Components take turns, each with its own S^D. Two settings decide how:
 | `component_duration` | float? (time-based changes) |
 | `period_origin`, `periods_ended` | float, int (time-based changes: periods end at `period_origin + k * d`) |
 | `order` | cyclic, or random with a seeded generator |
+| `reinforcer_duration` | list[float]? (one per component) |
+| `until`, `left_out` | float, float (end of the last reinforcer; time of all reinforcers so far) |
 
 ### Step pseudocode
 
 ```
 fn step(now, event):
     // monotonic + event validation
+    if now < until:                            // a reinforcer is presented
+        return Outcome::unreinforced_with_meta({"current_component": stimuli[active]})
+    now = now - left_out                       // 0 without reinforcer_duration
     if component_duration is d:
         while now >= (end = period_origin + (periods_ended + 1) * d):  // within TIME_TOL
             periods_ended += 1
@@ -92,6 +117,8 @@ fn step(now, event):
     meta = dict(inner.meta)
     meta["current_component"] = stim
     if inner.reinforced:
+        if reinforcer_duration is r:
+            until = real now + r[active]; left_out += r[active]
         if component_duration is None:
             active = next()
         return Outcome::reinforced_with_meta(inner.reinforcer, meta)
@@ -106,7 +133,7 @@ draw from `0..N` in the random order.
 - `active = 0`
 - Reset every component.
 - `last_now = None`
-- `period_origin = 0`, `periods_ended = 0`; the random order starts again from its seed. An enclosing compound's restart at `now` sets `period_origin = now` and lets the random order go on.
+- `period_origin = 0`, `periods_ended = 0`, `left_out = 0`; the random order starts again from its seed. An enclosing compound's restart at `now` sets `period_origin = now` and lets the random order go on; with `reinforcer_duration`, the clocks start when that reinforcer is over.
 
 ## `Chained` (`chain`)
 
@@ -166,7 +193,8 @@ Identical to `Chained` except `meta["current_component"] = active`
 
 ## Determinism
 
-Inherits component determinism. No RNG in the compound itself.
+Inherits component determinism. The only RNG of the compounds is that of
+the random order of `Multiple`, which its seed pins.
 
 ## Divergence from Swift original
 

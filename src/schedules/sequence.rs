@@ -50,6 +50,14 @@
 //! Ferster, C. B., & Skinner, B. F. (1957). *Schedules of reinforcement*.
 //! Appleton-Century-Crofts.
 //!
+//! Harper, D. N., & McLean, A. P. (1992). Resistance to change and the law
+//! of effect. *Journal of the Experimental Analysis of Behavior*, 57(3),
+//! 317-337. <https://doi.org/10.1901/jeab.1992.57-317>
+//!
+//! Igaki, T., & Sakagami, T. (2004). Resistance to change in goldfish.
+//! *Behavioural Processes*, 66(2), 139-152.
+//! <https://doi.org/10.1016/j.beproc.2004.01.009>
+//!
 //! Kelleher, R. T., & Gollub, L. R. (1962). A review of positive
 //! conditioned reinforcement. *Journal of the Experimental Analysis of
 //! Behavior*, 5(4 Suppl), 543-597.
@@ -235,7 +243,8 @@ impl ComponentClocks {
 /// advances (wrapping to 0 after the last component);
 /// [`Multiple::with_component_duration`] changes components by time
 /// instead and [`Multiple::with_random_order`] draws the next component
-/// at random. The returned
+/// at random; [`Multiple::with_reinforcer_duration`] stops the clocks
+/// while a reinforcer is presented. The returned
 /// [`Outcome::meta`] entry ``current_component`` always carries the
 /// stimulus NAME of the component that just produced the step's result
 /// (i.e., the component that just fired on reinforced steps, or the
@@ -266,6 +275,8 @@ pub struct Multiple {
     periods_ended: u64,
     /// Random instead of cyclic order.
     order: Option<RandomOrder>,
+    /// Stop every clock while a reinforcer is presented.
+    presentation: Option<Presentation>,
 }
 
 impl fmt::Debug for Multiple {
@@ -277,6 +288,7 @@ impl fmt::Debug for Multiple {
             .field("last_now", &self.last_now)
             .field("component_duration", &self.component_duration)
             .field("random_order", &self.order.is_some())
+            .field("reinforcer_durations", &self.reinforcer_durations())
             .finish()
     }
 }
@@ -306,6 +318,7 @@ impl Multiple {
             period_origin: 0.0,
             periods_ended: 0,
             order: None,
+            presentation: None,
         })
     }
 
@@ -367,6 +380,68 @@ impl Multiple {
         self
     }
 
+    /// Stop the clocks of the schedule for `duration` after each
+    /// reinforcer it delivers: the periods of
+    /// [`Multiple::with_component_duration`] and the clocks of the
+    /// components. A component then lasts its duration without the time
+    /// of its reinforcers, and the next interval of a component starts
+    /// when the reinforcer is over. This needs no setting in the
+    /// components, so it works for any of them. A response during the
+    /// reinforcer is not passed on to the component.
+    ///
+    /// Do not use it when the caller already leaves the reinforcers out
+    /// of the times it passes to [`Schedule::step`], or on a schedule
+    /// whose completion delivers no reinforcer (a link of a chain that is
+    /// not the last, the unit of a second-order schedule). In nested
+    /// multiple schedules, set it on one of them only.
+    ///
+    /// Harper and McLean (1992): "Component and VI timing was suspended during
+    /// reinforcement"; Igaki and Sakagami (2004) stopped both timers too.
+    /// The setting also applies when components change after each
+    /// reinforcement. When an enclosing compound restarts or enters this
+    /// schedule after a reinforcer of its own, the clocks wait for the
+    /// rest of the duration of the component in force.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] unless `duration` is finite
+    /// and not negative.
+    pub fn with_reinforcer_duration(self, duration: f64) -> Result<Self> {
+        let n = self.components.len();
+        self.with_reinforcer_durations(vec![duration; n])
+    }
+
+    /// [`Multiple::with_reinforcer_duration`] with one duration per
+    /// component, as in Harper and McLean (1992), where the reinforcers of one
+    /// component lasted 2 s and those of the other 6 s.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] unless there is one duration
+    /// per component, each finite and not negative.
+    pub fn with_reinforcer_durations(mut self, durations: Vec<f64>) -> Result<Self> {
+        if durations.len() != self.components.len() {
+            return Err(ContingencyError::Config(format!(
+                "reinforcer_duration has {} values for {} components",
+                durations.len(),
+                self.components.len()
+            )));
+        }
+        if let Some(bad) = durations.iter().find(|d| !(d.is_finite() && **d >= 0.0)) {
+            return Err(ContingencyError::Config(format!(
+                "reinforcer_duration must be finite and >= 0, got {bad}"
+            )));
+        }
+        self.presentation = Some(Presentation::new(durations));
+        Ok(self)
+    }
+
+    /// How long the clocks stop after a reinforcer of each component, if
+    /// they do.
+    pub fn reinforcer_durations(&self) -> Option<&[f64]> {
+        self.presentation.as_ref().map(|p| p.durations.as_slice())
+    }
+
     /// Time units each component stays in force, if components change
     /// by time.
     pub fn component_duration(&self) -> Option<f64> {
@@ -376,6 +451,72 @@ impl Multiple {
     /// Whether the next component is chosen at random.
     pub fn is_random_order(&self) -> bool {
         self.order.is_some()
+    }
+}
+
+/// The clock of a [`Multiple`] that leaves out the time during which a
+/// reinforcer is presented.
+#[derive(Debug, Clone)]
+struct Presentation {
+    /// How long a reinforcer of each component lasts.
+    durations: Vec<f64>,
+    /// Reinforcers delivered by each component.
+    delivered: Vec<u64>,
+    /// Time left out besides the reinforcers counted in `delivered`.
+    other: f64,
+    /// When the reinforcer presented last is over.
+    until: f64,
+}
+
+impl Presentation {
+    fn new(durations: Vec<f64>) -> Self {
+        Self {
+            delivered: vec![0; durations.len()],
+            durations,
+            other: 0.0,
+            until: f64::NEG_INFINITY,
+        }
+    }
+
+    /// Time left out once the current reinforcer is over. Counted from
+    /// the numbers of reinforcers so that rounding does not accumulate.
+    fn left_out(&self) -> f64 {
+        let counted: f64 = self
+            .delivered
+            .iter()
+            .zip(&self.durations)
+            .map(|(&n, d)| n as f64 * d)
+            .sum();
+        counted + self.other
+    }
+
+    /// Whether a reinforcer is presented at `now`.
+    fn is_on(&self, now: f64) -> bool {
+        now + TIME_TOL < self.until
+    }
+
+    /// The time of this clock at `now`. It stands still during a
+    /// reinforcer.
+    fn clock(&self, now: f64) -> f64 {
+        now.max(self.until) - self.left_out()
+    }
+
+    /// The component at `index` delivers a reinforcer at `now`.
+    fn deliver(&mut self, index: usize, now: f64) {
+        self.delivered[index] += 1;
+        self.until = now + self.durations[index];
+    }
+
+    /// Stop this clock from `now` for `rest`, in place of what was left
+    /// of a reinforcer.
+    fn hold(&mut self, now: f64, rest: f64) {
+        let clock = self.clock(now);
+        self.until = now + rest;
+        self.other += self.clock(now) - clock;
+    }
+
+    fn reset(&mut self) {
+        *self = Self::new(core::mem::take(&mut self.durations));
     }
 }
 
@@ -413,6 +554,11 @@ impl Multiple {
         self.active_index = index;
     }
 
+    /// The time without the reinforcers, if they are left out.
+    fn clock(&self, now: f64) -> f64 {
+        self.presentation.as_ref().map_or(now, |p| p.clock(now))
+    }
+
     /// The component that follows the active one.
     fn next_index(&mut self) -> usize {
         let n = self.components.len();
@@ -446,23 +592,45 @@ impl Schedule for Multiple {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
         self.last_now = Some(now);
-        self.change_by_time(now);
+        if self.presentation.as_ref().is_some_and(|p| p.is_on(now)) {
+            let mut meta = BTreeMap::new();
+            meta.insert(
+                "current_component".to_string(),
+                MetaValue::Str(self.stimuli[self.active_index].clone()),
+            );
+            return Ok(Outcome {
+                reinforced: false,
+                reinforcer: None,
+                meta,
+            });
+        }
+        let clock = self.clock(now);
+        self.change_by_time(clock);
 
         let stim_before = self.stimuli[self.active_index].clone();
-        let inner = self.clocks.step(
+        let mut inner = self.clocks.step(
             self.active_index,
             self.components[self.active_index].as_mut(),
-            now,
+            clock,
             event,
         )?;
+        if let Some(r) = inner.reinforcer.as_mut() {
+            r.time = now;
+        }
 
         if inner.reinforced {
             // Primary reinforcement; unless components change by time,
             // the next component is in force from the next step.
-            self.clocks.deliver(now);
+            let mut presented = 0.0;
+            if let Some(p) = self.presentation.as_mut() {
+                p.deliver(self.active_index, now);
+                presented = p.durations[self.active_index];
+            }
+            // The next component starts when the reinforcer is over.
+            self.clocks.deliver(clock - presented);
             if self.component_duration.is_none() {
                 let next = self.next_index();
-                self.enter(next, now);
+                self.enter(next, clock);
             }
             let mut meta = inner.meta.clone();
             meta.insert("current_component".to_string(), MetaValue::Str(stim_before));
@@ -497,6 +665,12 @@ impl Schedule for Multiple {
         if let Some(duration) = self.component_duration {
             state.insert("component_duration".to_string(), MetaValue::Float(duration));
         }
+        if let Some(durations) = self.reinforcer_durations() {
+            state.insert(
+                "reinforcer_duration".to_string(),
+                MetaValue::FloatList(durations.to_vec()),
+            );
+        }
         state
     }
 
@@ -507,6 +681,9 @@ impl Schedule for Multiple {
         self.periods_ended = 0;
         if let Some(order) = self.order.as_mut() {
             order.reset();
+        }
+        if let Some(p) = self.presentation.as_mut() {
+            p.reset();
         }
         self.clocks.reset();
         for c in self.components.iter_mut() {
@@ -519,17 +696,31 @@ impl Schedule for Multiple {
     fn restart(&mut self, now: f64, _reinforced: bool) {
         self.active_index = 0;
         self.last_now = None;
-        self.period_origin = now;
+        if let Some(p) = self.presentation.as_mut() {
+            // A reinforcer this schedule has just delivered goes on.
+            if !p.is_on(now) {
+                p.hold(now, p.durations[0]);
+            }
+        }
+        let clock = self.clock(now);
+        self.period_origin = clock;
         self.periods_ended = 0;
-        self.clocks.restart(&mut self.components, now);
+        self.clocks.restart(&mut self.components, clock);
     }
 
     fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
         let index = self.active_index;
+        let mut since_reinforcer = since_reinforcer;
+        if let Some(p) = self.presentation.as_mut() {
+            let rest = since_reinforcer.map_or(0.0, |since| (p.durations[index] - since).max(0.0));
+            p.hold(now, rest);
+            since_reinforcer = since_reinforcer.map(|since| since + rest);
+        }
+        let clock = self.clock(now);
         self.clocks.activate(
             index,
             self.components[index].as_mut(),
-            now,
+            clock,
             since_reinforcer,
         );
     }
