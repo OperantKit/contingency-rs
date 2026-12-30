@@ -24,14 +24,20 @@ component reinforces.
 receives `step()` calls. Each component runs on its own clock, which
 advances only while that component is active: the compound passes the
 component its own time and maps the reinforcer time back. A newly
-activated component's clock resumes on its **first step after
-activation**, at the time it had accumulated while active (0 on its
-first activation). Time-based inner schedules therefore anchor at
-their first step after activation — not at session start or at the
-component's last reinforcer — exactly as in a real operant chamber
-where S^D and clock both restart on link entry. The gap between the
-transition and that first step is counted by no component, so drive
-time-based links with a step grid fine enough for the intended timing.
+activated component's clock resumes **at the transition** (the step on
+which the preceding component completed or reinforced), at the time it
+had accumulated while active (0 on its first activation). Interval
+schedules (FI, VI, RI) in a later component therefore count from the
+transition, whether or not the caller steps between the transition and
+the next response: "In tand FR 300 FI 5 a response is reinforced after
+the lapse of 5 seconds, timed from the completion of 300 responses"
+(Ferster & Skinner, 1957). Schedules that start their own clock (FT, VT,
+RT, DRO) are told of the transition and count from it too, on their
+first activation as on later ones: with one response per second,
+`chain FR 5 FT 10` reinforces 10 s after every completion of the ratio.
+The first
+component at the start of a session is not entered by a transition, so
+there FT, VT, RT and DRO start at their first step, as they do alone.
 
 When an enclosing compound restarts the sequence at `now`
 ([protocol](../protocol.md)), the first component becomes active, every
@@ -39,9 +45,26 @@ clock goes back to 0, and the first component's clock runs from `now`.
 
 ## `Multiple` (`mult`)
 
-Cyclic rotation through components, each with its own S^D.
-Reinforcement on the active component delivers a primary reinforcer
-and advances the active index (wrapping to 0 after the last).
+Components take turns, each with its own S^D. Two settings decide how:
+
+- **When the component changes.** By default, reinforcement on the
+  active component delivers a primary reinforcer and makes the next
+  component active from the next step. With `component_duration = d`,
+  each component stays in force for `d` time units from the time it was
+  entered, whatever reinforcers it delivers; the change takes effect at
+  the end of the period even when no step falls on it, and a step
+  exactly at the end belongs to the next component. Reynolds (1961,
+  p. 58) ran 3 min of the first component followed by 3 min of the
+  second; Ferster and Skinner (1957) also report changes every 4 min
+  without respect to reinforcement. Periods count from time 0 (or from
+  a restart by an enclosing compound), as the component clocks do.
+- **Which component comes next.** By default the cyclic order (wrapping
+  to 0 after the last). With the random order, each next component is
+  drawn with equal probability from all components, the one just left
+  included, so a component can follow itself; Ferster and Skinner (1957)
+  define the components as alternating "usually at random". A seed pins
+  the order and reset replays it. The first component is always
+  component 0.
 
 ### State
 
@@ -51,27 +74,39 @@ and advances the active index (wrapping to 0 after the last).
 | `stimuli` | list[str] (unique) |
 | `active` | int (active index) |
 | `last_now` | float? |
+| `component_duration` | float? (time-based changes) |
+| `period_origin`, `periods_ended` | float, int (time-based changes: periods end at `period_origin + k * d`) |
+| `order` | cyclic, or random with a seeded generator |
 
 ### Step pseudocode
 
 ```
 fn step(now, event):
     // monotonic + event validation
+    if component_duration is d:
+        while now >= (end = period_origin + (periods_ended + 1) * d):  // within TIME_TOL
+            periods_ended += 1
+            active = next()                    // clocks switch at `end`
     inner = components[active].step(now, event)
     stim = stimuli[active]
     meta = dict(inner.meta)
     meta["current_component"] = stim
     if inner.reinforced:
-        active = (active + 1) mod N
+        if component_duration is None:
+            active = next()
         return Outcome::reinforced_with_meta(inner.reinforcer, meta)
     return Outcome::unreinforced_with_meta(meta)
 ```
+
+where `next()` is `(active + 1) mod N` in the cyclic order and a uniform
+draw from `0..N` in the random order.
 
 ### Reset
 
 - `active = 0`
 - Reset every component.
 - `last_now = None`
+- `period_origin = 0`, `periods_ended = 0`; the random order starts again from its seed. An enclosing compound's restart at `now` sets `period_origin = now` and lets the random order go on.
 
 ## `Chained` (`chain`)
 

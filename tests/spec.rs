@@ -579,3 +579,45 @@ fn nested_errors_name_their_path() {
     assert!(msg.contains("Alternative.second"), "{msg}");
     assert!(msg.contains("interval"), "{msg}");
 }
+
+#[test]
+fn multiple_component_duration_and_random_order_are_passed_through() {
+    let crf2 = json!([{"type": "CRF"}, {"type": "CRF"}]);
+    let mut timed = build(json!({"type": "Multiple", "params": {
+        "components": crf2, "component_duration": 2.0}}));
+    let names: Vec<String> = run(&mut *timed, &responses(8))
+        .iter()
+        .map(|o| match o.meta.get("current_component") {
+            Some(contingency::types::MetaValue::Str(s)) => s.clone(),
+            other => panic!("{other:?}"),
+        })
+        .collect();
+    // Responses at 0.5 .. 4.0: comp_0 before 2, comp_1 in [2, 4), comp_0 at 4.
+    assert_eq!(
+        names,
+        ["comp_0", "comp_0", "comp_0", "comp_1", "comp_1", "comp_1", "comp_1", "comp_0"]
+    );
+
+    let seq = |seed: u64| {
+        let mut s = build(json!({"type": "Multiple", "params": {
+            "components": crf2, "order": "random", "seed": seed}}));
+        run(&mut *s, &responses(30))
+            .iter()
+            .map(|o| format!("{:?}", o.meta.get("current_component")))
+            .collect::<Vec<_>>()
+    };
+    assert_eq!(seq(1), seq(1));
+    assert_ne!(seq(1), seq(2));
+
+    for bad in [
+        json!({"component_duration": 0.0}),
+        json!({"component_duration": "3"}),
+        json!({"order": "shuffle"}),
+        json!({"seed": 1}),
+        json!({"order": "random", "seed": 1.5}),
+    ] {
+        let mut params = bad.as_object().unwrap().clone();
+        params.insert("components".into(), crf2.clone());
+        config_error(json!({"type": "Multiple", "params": params}));
+    }
+}

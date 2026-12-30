@@ -5,10 +5,11 @@
 //! the same [`Schedule`] trait as their primitive constituents. They
 //! differ in *what happens when the active component reinforces*:
 //!
-//! * [`Multiple`] — components alternate cyclically. Each carries its
-//!   own discriminative stimulus (S^D). When the active component
+//! * [`Multiple`] — components alternate. Each carries its own
+//!   discriminative stimulus (S^D). By default, when the active component
 //!   produces a reinforcer, the primary reinforcer is delivered and the
-//!   next component becomes active.
+//!   next component in cyclic order becomes active; components can
+//!   instead change every fixed time and follow each other at random.
 //! * [`Chained`] — components form a chain with distinct S^Ds. Only the
 //!   terminal component produces primary reinforcement. Completing a
 //!   non-terminal component is a *conditioned* reinforcement event: the
@@ -29,18 +30,20 @@
 //! Each component therefore runs on its own clock, which advances only
 //! while that component is active. The compound translates `now` into
 //! the component's clock before stepping it and translates the
-//! reinforcer time back. A newly-activated component's clock resumes on
-//! its first step *after* the transition, at the time it had accumulated
-//! while active (0 on its first activation). Time-based schedules (FI,
-//! FT, VI, VT, RI, RT, DRO) therefore count from their first step after
-//! activation — not from session start or from the component's last
-//! reinforcer — exactly as in a real operant chamber where the S^D and
-//! the clock both restart on link entry. The first component runs from
-//! time 0, as a standalone schedule does, or from the reinforcer at
-//! which an enclosing compound restarts it ([`Schedule::restart`], which
-//! sets every clock back to 0). The gap between the transition
-//! and that first step is counted by no component, so drive time-based
-//! links with a step grid fine enough for the intended timing.
+//! reinforcer time back. A newly-activated component's clock resumes at
+//! the transition (the time of the step on which the preceding component
+//! completed or reinforced), at the time it had accumulated while active
+//! (0 on its first activation). Interval schedules (FI, VI, RI) therefore
+//! count from the transition, not from the next step after it, whether or
+//! not the caller steps in between: "In tand FR 300 FI 5 a response is
+//! reinforced after the lapse of 5 seconds, timed from the completion of
+//! 300 responses" (Ferster & Skinner, 1957, ch. 2, def. H). Schedules that
+//! start their own clock (FT, VT, RT, DRO) are told of the transition
+//! ([`Schedule::activate`]) and count from it as well, on their first
+//! activation as on later ones. The first component runs as a standalone
+//! schedule does (from time 0, or from its first step for FT, VT, RT and
+//! DRO), or from the reinforcer at which an enclosing compound restarts
+//! it ([`Schedule::restart`], which sets every clock back to 0).
 //!
 //! # References
 //!
@@ -62,8 +65,10 @@ use crate::prelude::*;
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::fmt;
 
+use crate::constants::TIME_TOL;
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
+use crate::helpers::py_random::PyRandom;
 use crate::schedule::Schedule;
 use crate::types::{MetaValue, Outcome, ResponseEvent};
 use crate::Result;
@@ -114,19 +119,19 @@ fn validate_stimuli(stimuli: Option<Vec<String>>, n_components: usize) -> Result
 /// Per-component clocks that stop while a component is inactive.
 ///
 /// A component's local time is `now - offset`. When a component is
-/// entered, its clock stays stopped until the component's first step,
-/// and resumes there at the local time it had when it was last left (0
-/// for a component that has never run). The first component runs from
-/// time 0, as a standalone schedule does, or from the last
-/// [`ComponentClocks::restart`].
+/// entered, its clock resumes at the transition time, at the local time
+/// it had when it was last left (0 for a component that has never run).
+/// The first component runs from time 0, as a standalone schedule does,
+/// or from the last [`ComponentClocks::restart`].
 #[derive(Debug, Clone)]
 pub(crate) struct ComponentClocks {
     offsets: Vec<f64>,
     stopped: Vec<f64>,
-    pending: Vec<bool>,
     /// Per component: not stepped since it was built, reset, restarted
     /// or last reinforced.
     unused: Vec<bool>,
+    /// When the compound (or one around it) last delivered a reinforcer.
+    last_reinforcer: Option<f64>,
 }
 
 impl ComponentClocks {
@@ -134,8 +139,8 @@ impl ComponentClocks {
         Self {
             offsets: vec![0.0; n],
             stopped: vec![0.0; n],
-            pending: vec![false; n],
             unused: vec![true; n],
+            last_reinforcer: None,
         }
     }
 
@@ -148,10 +153,6 @@ impl ComponentClocks {
         now: f64,
         event: Option<&ResponseEvent>,
     ) -> Result<Outcome> {
-        if self.pending[index] {
-            self.offsets[index] = now - self.stopped[index];
-            self.pending[index] = false;
-        }
         let local = now - self.offsets[index];
         let local_event = event.map(|e| ResponseEvent {
             time: local,
@@ -165,11 +166,41 @@ impl ComponentClocks {
         Ok(inner)
     }
 
-    /// Stop `leaving`'s clock at `now` and mark `entering` to resume on
-    /// its next step.
-    pub(crate) fn switch(&mut self, leaving: usize, entering: usize, now: f64) {
+    /// Stop `leaving`'s clock at `now` and start `entering`'s clock at
+    /// `now`, from the local time it had when it was last left, and tell
+    /// the entered component. A component that follows itself stays in
+    /// force, so it is not told.
+    pub(crate) fn switch(
+        &mut self,
+        components: &mut [Box<dyn Schedule>],
+        leaving: usize,
+        entering: usize,
+        now: f64,
+    ) {
         self.stopped[leaving] = now - self.offsets[leaving];
-        self.pending[entering] = true;
+        self.offsets[entering] = now - self.stopped[entering];
+        if entering != leaving {
+            let since = self.last_reinforcer.map(|t| now - t);
+            components[entering].activate(self.stopped[entering], since);
+        }
+    }
+
+    /// The compound delivers a reinforcer at `now`.
+    pub(crate) fn deliver(&mut self, now: f64) {
+        self.last_reinforcer = Some(now);
+    }
+
+    /// Tell the active component (at `index`) that the compound came
+    /// into force at `now`.
+    pub(crate) fn activate(
+        &mut self,
+        index: usize,
+        component: &mut dyn Schedule,
+        now: f64,
+        since_reinforcer: Option<f64>,
+    ) {
+        self.last_reinforcer = since_reinforcer.map(|since| now - since);
+        component.activate(now - self.offsets[index], since_reinforcer);
     }
 
     pub(crate) fn reset(&mut self) {
@@ -178,13 +209,15 @@ impl ComponentClocks {
     }
 
     /// Start the next cycle of every component, on clocks set back to 0.
-    /// The first component's clock runs from `now`.
+    /// The first component's clock runs from the reinforcer at `now`.
     pub(crate) fn restart(&mut self, components: &mut [Box<dyn Schedule>], now: f64) {
         for (component, unused) in components.iter_mut().zip(&self.unused) {
             component.restart(0.0, *unused);
         }
         self.reset();
         self.offsets[0] = now;
+        self.deliver(now);
+        components[0].activate(0.0, Some(0.0));
     }
 }
 
@@ -197,9 +230,12 @@ impl ComponentClocks {
 /// Two or more independent component schedules alternate in the
 /// presence of distinctive discriminative stimuli (S^D). Exactly one
 /// component is active at a time; responses and ticks are routed only
-/// to that component. When the active component produces a reinforcer,
-/// the primary reinforcer is delivered and the active index advances
-/// (wrapping to 0 after the last component). The returned
+/// to that component. By default, when the active component produces a
+/// reinforcer, the primary reinforcer is delivered and the active index
+/// advances (wrapping to 0 after the last component);
+/// [`Multiple::with_component_duration`] changes components by time
+/// instead and [`Multiple::with_random_order`] draws the next component
+/// at random. The returned
 /// [`Outcome::meta`] entry ``current_component`` always carries the
 /// stimulus NAME of the component that just produced the step's result
 /// (i.e., the component that just fired on reinforced steps, or the
@@ -221,6 +257,15 @@ pub struct Multiple {
     active_index: usize,
     last_now: Option<f64>,
     clocks: ComponentClocks,
+    /// Change components by time instead of by reinforcement.
+    component_duration: Option<f64>,
+    /// When the first period began (time-based changes): time 0, or the
+    /// last restart.
+    period_origin: f64,
+    /// Periods that have ended since `period_origin`.
+    periods_ended: u64,
+    /// Random instead of cyclic order.
+    order: Option<RandomOrder>,
 }
 
 impl fmt::Debug for Multiple {
@@ -230,6 +275,8 @@ impl fmt::Debug for Multiple {
             .field("stimuli", &self.stimuli)
             .field("active_index", &self.active_index)
             .field("last_now", &self.last_now)
+            .field("component_duration", &self.component_duration)
+            .field("random_order", &self.order.is_some())
             .finish()
     }
 }
@@ -255,6 +302,10 @@ impl Multiple {
             active_index: 0,
             last_now: None,
             clocks,
+            component_duration: None,
+            period_origin: 0.0,
+            periods_ended: 0,
+            order: None,
         })
     }
 
@@ -272,14 +323,121 @@ impl Multiple {
     pub fn current_stimulus(&self) -> &str {
         &self.stimuli[self.active_index]
     }
+
+    /// Change components every `duration` time units instead of after
+    /// each reinforcement. Reinforcement no longer changes the
+    /// component; each component stays in force for `duration` from the
+    /// time it was entered, and the change takes effect at the end of
+    /// that period even when no step falls on it. A step exactly at the
+    /// end belongs to the next component. Periods are counted from time 0
+    /// (or from the time an enclosing compound restarts the schedule), as
+    /// the component clocks are: a first step at a later time finds the
+    /// periods before it already ended.
+    ///
+    /// Reynolds (1961, p. 58) ran cycles of 3 min of the first component
+    /// followed by 3 min of the second; Ferster and Skinner (1957) also
+    /// report changes every 4 min "without respect to reinforcement".
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] unless `duration` is finite
+    /// and positive.
+    pub fn with_component_duration(mut self, duration: f64) -> Result<Self> {
+        if !(duration.is_finite() && duration > 0.0) {
+            return Err(ContingencyError::Config(format!(
+                "component_duration must be finite and > 0, got {duration}"
+            )));
+        }
+        self.component_duration = Some(duration);
+        Ok(self)
+    }
+
+    /// Choose each next component at random, with equal probability
+    /// over all components, the one just left included (so the same
+    /// component can follow itself). Without this the components follow
+    /// in cyclic order. The first component is always component 0.
+    ///
+    /// Ferster and Skinner (1957) define the multiple schedule as
+    /// "alternating usually at random", and report a key colour that
+    /// "happened to remain the same" after reinforcement.
+    ///
+    /// `seed` pins the order; [`Schedule::reset`] replays it.
+    pub fn with_random_order(mut self, seed: Option<u64>) -> Self {
+        self.order = Some(RandomOrder::new(seed));
+        self
+    }
+
+    /// Time units each component stays in force, if components change
+    /// by time.
+    pub fn component_duration(&self) -> Option<f64> {
+        self.component_duration
+    }
+
+    /// Whether the next component is chosen at random.
+    pub fn is_random_order(&self) -> bool {
+        self.order.is_some()
+    }
+}
+
+/// Random choice of the next [`Multiple`] component.
+#[derive(Debug, Clone)]
+struct RandomOrder {
+    seed: Option<u64>,
+    rng: PyRandom,
+}
+
+impl RandomOrder {
+    fn new(seed: Option<u64>) -> Self {
+        Self {
+            seed,
+            rng: PyRandom::from_optional_seed(seed),
+        }
+    }
+
+    fn next(&mut self, n: usize) -> usize {
+        self.rng.randbelow(n as u64) as usize
+    }
+
+    fn reset(&mut self) {
+        self.rng = PyRandom::from_optional_seed(self.seed);
+    }
 }
 
 impl Multiple {
     /// Make `index` the active component, stopping the leaving
     /// component's clock at `now`.
     fn enter(&mut self, index: usize, now: f64) {
-        self.clocks.switch(self.active_index, index, now);
+        let leaving = self.active_index;
+        self.clocks
+            .switch(&mut self.components, leaving, index, now);
         self.active_index = index;
+    }
+
+    /// The component that follows the active one.
+    fn next_index(&mut self) -> usize {
+        let n = self.components.len();
+        match self.order.as_mut() {
+            Some(order) => order.next(n),
+            None => (self.active_index + 1) % n,
+        }
+    }
+
+    /// Make every period that has ended by `now` take effect, each at
+    /// its own end time. The ends are `period_origin + k * duration`,
+    /// computed afresh each time so that rounding does not accumulate.
+    fn change_by_time(&mut self, now: f64) {
+        let Some(duration) = self.component_duration else {
+            return;
+        };
+        loop {
+            let end = self.period_origin + (self.periods_ended + 1) as f64 * duration;
+            if now + TIME_TOL < end {
+                return;
+            }
+            self.periods_ended += 1;
+            let next = self.next_index();
+            self.enter(next, end);
+        }
     }
 }
 
@@ -288,6 +446,7 @@ impl Schedule for Multiple {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
         self.last_now = Some(now);
+        self.change_by_time(now);
 
         let stim_before = self.stimuli[self.active_index].clone();
         let inner = self.clocks.step(
@@ -298,8 +457,13 @@ impl Schedule for Multiple {
         )?;
 
         if inner.reinforced {
-            // Primary reinforcement; then advance (wrap) for the next step.
-            self.enter((self.active_index + 1) % self.components.len(), now);
+            // Primary reinforcement; unless components change by time,
+            // the next component is in force from the next step.
+            self.clocks.deliver(now);
+            if self.component_duration.is_none() {
+                let next = self.next_index();
+                self.enter(next, now);
+            }
             let mut meta = inner.meta.clone();
             meta.insert("current_component".to_string(), MetaValue::Str(stim_before));
             return Ok(Outcome {
@@ -324,22 +488,50 @@ impl Schedule for Multiple {
             "active_index".to_string(),
             MetaValue::Int(self.active_index as i64),
         );
+        // How components change, so a caller can tell that this engine
+        // honours the settings (an older one ignores them).
+        state.insert(
+            "random_order".to_string(),
+            MetaValue::Bool(self.order.is_some()),
+        );
+        if let Some(duration) = self.component_duration {
+            state.insert("component_duration".to_string(), MetaValue::Float(duration));
+        }
         state
     }
 
     fn reset(&mut self) {
         self.active_index = 0;
         self.last_now = None;
+        self.period_origin = 0.0;
+        self.periods_ended = 0;
+        if let Some(order) = self.order.as_mut() {
+            order.reset();
+        }
         self.clocks.reset();
         for c in self.components.iter_mut() {
             c.reset();
         }
     }
 
+    /// The random order, if any, goes on from where it was: a restart
+    /// starts the next cycle, not the same sequence again.
     fn restart(&mut self, now: f64, _reinforced: bool) {
         self.active_index = 0;
         self.last_now = None;
+        self.period_origin = now;
+        self.periods_ended = 0;
         self.clocks.restart(&mut self.components, now);
+    }
+
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        let index = self.active_index;
+        self.clocks.activate(
+            index,
+            self.components[index].as_mut(),
+            now,
+            since_reinforcer,
+        );
     }
 }
 
@@ -442,7 +634,9 @@ impl Chained {
     /// Make `index` the active component, stopping the leaving
     /// component's clock at `now`.
     fn enter(&mut self, index: usize, now: f64) {
-        self.clocks.switch(self.active_index, index, now);
+        let leaving = self.active_index;
+        self.clocks
+            .switch(&mut self.components, leaving, index, now);
         self.active_index = index;
     }
 }
@@ -464,6 +658,7 @@ impl Schedule for Chained {
             let terminal = self.is_terminal();
             if terminal {
                 // Primary reinforcement; cycle back to link 0.
+                self.clocks.deliver(now);
                 self.enter(0, now);
                 let mut meta = inner.meta.clone();
                 meta.insert(
@@ -526,6 +721,16 @@ impl Schedule for Chained {
         self.active_index = 0;
         self.last_now = None;
         self.clocks.restart(&mut self.components, now);
+    }
+
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        let index = self.active_index;
+        self.clocks.activate(
+            index,
+            self.components[index].as_mut(),
+            now,
+            since_reinforcer,
+        );
     }
 }
 
@@ -617,7 +822,9 @@ impl Tandem {
     /// Make `index` the active component, stopping the leaving
     /// component's clock at `now`.
     fn enter(&mut self, index: usize, now: f64) {
-        self.clocks.switch(self.active_index, index, now);
+        let leaving = self.active_index;
+        self.clocks
+            .switch(&mut self.components, leaving, index, now);
         self.active_index = index;
     }
 }
@@ -638,6 +845,7 @@ impl Schedule for Tandem {
         if inner.reinforced {
             let terminal = self.is_terminal();
             if terminal {
+                self.clocks.deliver(now);
                 self.enter(0, now);
                 let mut meta = inner.meta.clone();
                 meta.insert(
@@ -699,6 +907,16 @@ impl Schedule for Tandem {
         self.last_now = None;
         self.clocks.restart(&mut self.components, now);
     }
+
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        let index = self.active_index;
+        self.clocks.activate(
+            index,
+            self.components[index].as_mut(),
+            now,
+            since_reinforcer,
+        );
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -742,6 +960,208 @@ mod tests {
             MetaValue::Bool(b) => Some(*b),
             _ => None,
         }
+    }
+
+    // ----- Multiple: alternation by time and at random -----------------
+
+    fn vi(mean: f64, seed: u64) -> Box<dyn Schedule> {
+        Box::new(crate::schedules::VI::new(mean, 12, Some(seed)).unwrap())
+    }
+
+    fn tick(s: &mut dyn Schedule, now: f64) -> Outcome {
+        s.step(now, None).expect("step should succeed")
+    }
+
+    /// Reynolds (1961, p. 58): a session of 30 cycles, each 3 min of the
+    /// first component followed by 3 min of the second, both VI 3 min.
+    /// The component changes with time, not with reinforcement.
+    #[test]
+    fn multiple_vi3_vi3_alternates_every_180_s() {
+        let mut m = Multiple::new(
+            vec![vi(180.0, 7), vi(180.0, 11)],
+            Some(vec!["red".into(), "green".into()]),
+        )
+        .unwrap()
+        .with_component_duration(180.0)
+        .unwrap();
+        let mut reinforced = [0_u32; 2];
+        for i in 0..(30 * 360) {
+            let now = f64::from(i);
+            let o = respond(&mut m, now);
+            let k = ((i / 180) % 2) as usize;
+            let want = ["red", "green"][k];
+            assert_eq!(meta_str(&o, "current_component"), Some(want), "t = {now}");
+            if o.reinforced {
+                reinforced[k] += 1;
+            }
+        }
+        // Both components reinforced many times without ending a period.
+        assert!(reinforced.iter().all(|&r| r >= 10), "{reinforced:?}");
+    }
+
+    #[test]
+    fn multiple_timed_reinforcement_does_not_change_component() {
+        let mut m = Multiple::new(vec![fr(1), fr(1)], None)
+            .unwrap()
+            .with_component_duration(10.0)
+            .unwrap();
+        for i in 1..10 {
+            let o = respond(&mut m, f64::from(i));
+            assert!(o.reinforced);
+            assert_eq!(meta_str(&o, "current_component"), Some("comp_0"));
+        }
+        let o = respond(&mut m, 10.0);
+        assert!(o.reinforced);
+        assert_eq!(meta_str(&o, "current_component"), Some("comp_1"));
+    }
+
+    /// The component changes at the end of its period, not at the next
+    /// step: the leaving component's clock stops at the boundary.
+    #[test]
+    fn multiple_timed_change_happens_at_the_boundary_not_the_next_step() {
+        use crate::schedules::FI;
+        let mut m = Multiple::new(vec![Box::new(FI::new(15.0).unwrap()), fr(1000)], None)
+            .unwrap()
+            .with_component_duration(10.0)
+            .unwrap();
+        respond(&mut m, 0.0);
+        // Steps at 0 and 21 only: boundaries 10 (-> comp_1) and 20
+        // (-> comp_0) both pass; FI has run 10 s + 1 s = 11 s.
+        let o = respond(&mut m, 21.0);
+        assert_eq!(meta_str(&o, "current_component"), Some("comp_0"));
+        assert!(!o.reinforced);
+        assert!(!tick(&mut m, 24.9).reinforced);
+        // 10 s (0-10) + 5 s (20-25) = 15 s on the FI clock.
+        assert!(respond(&mut m, 25.0).reinforced);
+    }
+
+    /// Periods end at `k * duration` from the start, without rounding
+    /// drift over a long session.
+    #[test]
+    fn multiple_timed_periods_do_not_drift() {
+        let mut m = Multiple::new(vec![fr(1), fr(1)], None)
+            .unwrap()
+            .with_component_duration(0.1)
+            .unwrap();
+        let k = 30_001_u32;
+        let o = tick(&mut m, f64::from(k) * 0.1);
+        let want = if k % 2 == 0 { "comp_0" } else { "comp_1" };
+        assert_eq!(meta_str(&o, "current_component"), Some(want));
+    }
+
+    /// An enclosing compound's restart starts a new cycle: the periods
+    /// count from the restart and the random order goes on, not again.
+    #[test]
+    fn multiple_restart_counts_periods_from_it_and_continues_the_order() {
+        let make = || {
+            Multiple::new(vec![fr(1), fr(1), fr(1)], None)
+                .unwrap()
+                .with_component_duration(10.0)
+                .unwrap()
+                .with_random_order(Some(2))
+        };
+        let names = |m: &mut Multiple, from: f64| -> Vec<String> {
+            (0..40)
+                .map(|p| {
+                    let o = tick(m, from + f64::from(p) * 10.0 + 5.0);
+                    meta_str(&o, "current_component").unwrap().to_string()
+                })
+                .collect()
+        };
+        let mut m = make();
+        let first = names(&mut m, 0.0);
+        m.restart(1000.0, true);
+        // Periods restart at 1000: 1000-1010 is component 0 again.
+        let o = tick(&mut m, 1005.0);
+        assert_eq!(meta_str(&o, "current_component"), Some("comp_0"));
+        let mut again = make();
+        assert_eq!(names(&mut again, 0.0), first);
+        assert_ne!(names(&mut m, 1000.0)[1..], first[1..]);
+    }
+
+    #[test]
+    fn multiple_component_duration_must_be_positive_and_finite() {
+        for bad in [0.0, -1.0, f64::NAN, f64::INFINITY] {
+            let r = Multiple::new(vec![fr(1), fr(1)], None)
+                .unwrap()
+                .with_component_duration(bad);
+            assert!(r.is_err(), "duration {bad} accepted");
+        }
+    }
+
+    fn random_sequence(seed: u64, n: usize) -> Vec<String> {
+        let mut m = Multiple::new(vec![fr(1), fr(1), fr(1)], None)
+            .unwrap()
+            .with_random_order(Some(seed));
+        (0..n)
+            .map(|i| {
+                let o = respond(&mut m, (i + 1) as f64);
+                assert!(o.reinforced);
+                meta_str(&o, "current_component").unwrap().to_string()
+            })
+            .collect()
+    }
+
+    /// Ferster & Skinner (1957): components change "at random" after
+    /// reinforcement, and the same key colour can come again.
+    #[test]
+    fn multiple_random_order_can_repeat_a_component_and_uses_all() {
+        let seq = random_sequence(3, 300);
+        assert!(seq.windows(2).any(|w| w[0] == w[1]), "no repeat");
+        for name in ["comp_0", "comp_1", "comp_2"] {
+            let k = seq.iter().filter(|s| *s == name).count();
+            assert!(k > 60, "{name}: {k} of 300");
+        }
+        assert_eq!(seq, random_sequence(3, 300));
+        assert_ne!(seq, random_sequence(4, 300));
+    }
+
+    #[test]
+    fn multiple_random_order_reset_replays_the_sequence() {
+        let mut m = Multiple::new(vec![fr(1), fr(1), fr(1)], None)
+            .unwrap()
+            .with_random_order(Some(5));
+        let first: Vec<i64> = (1..=40)
+            .map(|i| {
+                respond(&mut m, f64::from(i));
+                m.active_index() as i64
+            })
+            .collect();
+        m.reset();
+        let second: Vec<i64> = (1..=40)
+            .map(|i| {
+                respond(&mut m, f64::from(i));
+                m.active_index() as i64
+            })
+            .collect();
+        assert_eq!(first, second);
+        assert!(first.windows(2).any(|w| w[0] == w[1]));
+    }
+
+    /// Ferster & Skinner (1957): "Changes occurred every 4 minutes
+    /// without respect to reinforcement", in random order.
+    #[test]
+    fn multiple_timed_and_random_changes_only_at_period_ends() {
+        let mut m = Multiple::new(vec![fr(1), fr(1)], None)
+            .unwrap()
+            .with_component_duration(240.0)
+            .unwrap()
+            .with_random_order(Some(9));
+        let mut per_period: Vec<Vec<String>> = vec![Vec::new(); 20];
+        for i in 0..(240 * 20) {
+            let o = respond(&mut m, f64::from(i));
+            per_period[(i / 240) as usize]
+                .push(meta_str(&o, "current_component").unwrap().to_string());
+        }
+        let firsts: Vec<&String> = per_period
+            .iter()
+            .map(|p| {
+                assert!(p.iter().all(|s| s == &p[0]), "changed inside a period");
+                &p[0]
+            })
+            .collect();
+        assert!(firsts.windows(2).any(|w| w[0] == w[1]), "no repeat");
+        assert!(firsts.windows(2).any(|w| w[0] != w[1]), "no change");
     }
 
     // ----- Multiple -----------------------------------------------------
@@ -838,8 +1258,9 @@ mod tests {
 
     #[test]
     fn multiple_with_ft_fires_while_active() {
-        // FR(2) first, then FT(1.0). After the FR reinforces, FT becomes
-        // active, anchors on its first step, and fires one interval later.
+        // FR(2) first, then FT(1.0). After the FR reinforces at 1.0, FT
+        // becomes active; the tick at 1.0 anchors its own clock, so it
+        // fires at 2.0.
         let mut m = Multiple::new(
             vec![fr(2), ft(1.0)],
             Some(vec!["red".into(), "green".into()]),
@@ -848,7 +1269,7 @@ mod tests {
         respond(&mut m, 0.0);
         let o_rf = respond(&mut m, 1.0);
         assert!(o_rf.reinforced);
-        // FT is now active. First step anchors; the step 1s later fires.
+        // FT is now active from 1.0; the step 1s later fires.
         let o_anchor = m.step(1.0, None).unwrap();
         assert!(!o_anchor.reinforced);
         assert_eq!(m.active_index(), 1);
@@ -875,8 +1296,8 @@ mod tests {
         respond(&mut m, 2.0);
         let o_rf = respond(&mut m, 3.0);
         assert!(o_rf.reinforced);
-        // FT is now active. Its first step anchors at t (not earlier);
-        // therefore the next step at t+0.4 must NOT yet reinforce,
+        // FT is now active; the tick at t anchors its own clock (not
+        // earlier); therefore the next step at t+0.4 must NOT yet reinforce,
         // proving the inactive FT didn't silently advance its clock
         // during the preceding FR-directed responses.
         let o_anchor = m.step(3.0, None).unwrap();
@@ -1163,7 +1584,8 @@ mod tests {
 
     // ----- Time-based link anchor -------------------------------------
     //
-    // Time-based links count from their first step after activation. A
+    // Time-based links count from the transition into the link (the
+    // completion of the preceding link or the preceding reinforcer). A
     // component's clock stops while it is inactive, so neither session
     // time nor time spent in other links counts toward its interval.
 
@@ -1183,15 +1605,15 @@ mod tests {
     fn chained_fi_terminal_counts_from_link_entry() {
         let mut c =
             Chained::new(vec![fr(5), fi(30.0)], Some(vec!["s0".into(), "s1".into()])).unwrap();
-        // FR 5 completes at t=4; FI link first stepped at 5 -> SR+ at 35.
-        // FR 5 again at 36..40; FI link first stepped at 41 -> SR+ at 71.
-        assert_eq!(reinforcement_times(&mut c, 75), vec![35.0, 71.0]);
+        // FR 5 completes at t=4 and the FI link starts there -> SR+ at 34.
+        // FR 5 again at 35..39; FI link starts at 39 -> SR+ at 69.
+        assert_eq!(reinforcement_times(&mut c, 75), vec![34.0, 69.0]);
     }
 
     #[test]
     fn tandem_fi_terminal_counts_from_link_entry() {
         let mut t = Tandem::new(vec![fr(5), fi(30.0)]).unwrap();
-        assert_eq!(reinforcement_times(&mut t, 75), vec![35.0, 71.0]);
+        assert_eq!(reinforcement_times(&mut t, 75), vec![34.0, 69.0]);
     }
 
     #[test]
@@ -1212,18 +1634,54 @@ mod tests {
                 out.push(t);
             }
         }
-        // FT link first stepped at 5 -> SR+ at 15; FR 5 at 16..20;
-        // FT link first stepped at 21 -> SR+ at 31.
-        assert_eq!(out, vec![15.0, 31.0]);
+        // FR 5 completes at 4 and the FT link starts there -> SR+ at 14.
+        // FR 5 again at 15..19; the FT link starts at 19 -> SR+ at 29.
+        assert_eq!(out, vec![14.0, 29.0]);
+    }
+
+    /// Step a response at each time in `times` and collect SR+ times.
+    fn reinforced_at(s: &mut dyn Schedule, times: &[f64]) -> Vec<f64> {
+        times
+            .iter()
+            .copied()
+            .filter(|&t| respond(s, t).reinforced)
+            .collect()
+    }
+
+    // Ferster & Skinner (1957, ch. 2, def. H): "In tand FR 300 FI 5 a response is
+    // reinforced after the lapse of 5 seconds, timed from the completion
+    // of 300 responses." FR 3 completes at 2 s, so FI 5 elapses at 7 s
+    // and the response at 7.5 s is reinforced, even when no step falls
+    // between the completion and the next response.
+    #[test]
+    fn tandem_fi_link_is_timed_from_the_completion_of_the_ratio() {
+        let mut t = Tandem::new(vec![fr(3), fi(5.0)]).unwrap();
+        let times = [0.0, 1.0, 2.0, 3.0, 6.0, 7.5, 8.5];
+        assert_eq!(reinforced_at(&mut t, &times), vec![7.5]);
+    }
+
+    #[test]
+    fn chained_fi_link_is_timed_from_the_completion_of_the_ratio() {
+        let mut c = Chained::new(vec![fr(3), fi(5.0)], None).unwrap();
+        let times = [0.0, 1.0, 2.0, 3.0, 6.0, 7.5, 8.5];
+        assert_eq!(reinforced_at(&mut c, &times), vec![7.5]);
+    }
+
+    #[test]
+    fn multiple_fi_component_is_timed_from_the_component_change() {
+        // FR 3 at 0, 1, 2 -> SR+ at 2 and the FI 4 component starts at 2.
+        let mut m = Multiple::new(vec![fr(3), fi(4.0)], None).unwrap();
+        let times = [0.0, 1.0, 2.0, 3.0, 5.5, 6.5];
+        assert_eq!(reinforced_at(&mut m, &times), vec![2.0, 6.5]);
     }
 
     #[test]
     fn multiple_fi_component_clock_pauses_while_inactive() {
         let mut m =
             Multiple::new(vec![fi(10.0), fr(20)], Some(vec!["a".into(), "b".into()])).unwrap();
-        // FI from 0 -> SR+ at 10; FR 20 at 11..30; FI resumes at 31 with
-        // 10 s already used -> SR+ at 41.
-        assert_eq!(reinforcement_times(&mut m, 45), vec![10.0, 30.0, 41.0]);
+        // FI from 0 -> SR+ at 10; FR 20 at 11..30; FI resumes at the
+        // reinforcer at 30 with 10 s already used -> SR+ at 40.
+        assert_eq!(reinforcement_times(&mut m, 45), vec![10.0, 30.0, 40.0]);
     }
 
     #[test]

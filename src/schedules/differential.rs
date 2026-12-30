@@ -213,6 +213,11 @@ impl Schedule for DRO {
         self.has_response_in_window = false;
         self.last_now = None;
     }
+
+    /// The first interval begins at `now`; one that has begun goes on.
+    fn activate(&mut self, now: f64, _since_reinforcer: Option<f64>) {
+        self.anchor.get_or_insert(now);
+    }
 }
 
 // ---------------------------------------------------------------------------

@@ -27,8 +27,8 @@
 //! # What has no spec form
 //!
 //! These return [`BridgeError::Unrepresentable`]: `Mult` / `Mix` with `BO`
-//! greater than zero, `@components` (the engine changes components only
-//! after a reinforcer), `Overlay` with a `target` other than `all` /
+//! greater than zero, `@components` (this translation does not pass it
+//! on to the schedule), `Overlay` with a `target` other than `all` /
 //! `changeover`, any other combinator parameter the spec has no key for,
 //! `Pctl` with a target other than `IRT`, `Adj` with target `delay` or
 //! `amount`, and the declaration form `MTS(samples=...)`.
@@ -534,12 +534,13 @@ fn fleshler_hoffman(kind: &str, scope: Option<&Scope>) -> Result<(Value, Value)>
 // Program-level declarations
 // -----------------------------------------------------------------------------
 
-/// Reject `@components`: the engine changes the components of `Mult` / `Mix`
-/// after each reinforcer, whatever it declares.
+/// Reject `@components`: this translation does not pass it on, so the
+/// components of `Mult` / `Mix` would change after each reinforcer, whatever
+/// it declares.
 fn check_components(annotations: &[Annotation]) -> Result<()> {
     if annotations.iter().any(|a| a.keyword == "components") {
         return Err(unrepresentable(
-            "@components: the engine changes components only after a reinforcer",
+            "@components: not passed on to the schedule, whose components would change after each reinforcer",
         ));
     }
     Ok(())

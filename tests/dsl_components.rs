@@ -1,4 +1,4 @@
-//! `@components` is refused: the engine changes components only after a reinforcer.
+//! `@components` is refused: the translation does not pass it on to the schedule.
 #![cfg(feature = "dsl")]
 
 use contingency::dsl::{from_dsl_str, spec_from_dsl_str, BridgeError};

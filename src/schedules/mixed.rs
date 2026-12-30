@@ -101,7 +101,8 @@ impl Schedule for Mixed {
 
         if inner.reinforced {
             let next = (self.active + 1) % self.components.len();
-            self.clocks.switch(self.active, next, now);
+            self.clocks.deliver(now);
+            self.clocks.switch(&mut self.components, current, next, now);
             self.active = next;
             return Ok(Outcome {
                 reinforced: true,
@@ -138,6 +139,15 @@ impl Schedule for Mixed {
         self.active = 0;
         self.last_now = None;
         self.clocks.restart(&mut self.components, now);
+    }
+
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.clocks.activate(
+            self.active,
+            self.components[self.active].as_mut(),
+            now,
+            since_reinforcer,
+        );
     }
 }
 
@@ -273,13 +283,13 @@ mod tests {
             Box::new(FR::new(20).unwrap()),
         ])
         .unwrap();
-        // FI from 0 -> SR+ at 10; FR 20 at 11..30; FI resumes at 31 with
-        // 10 s already used -> SR+ at 41.
+        // FI from 0 -> SR+ at 10; FR 20 at 11..30; FI resumes at the
+        // reinforcer at 30 with 10 s already used -> SR+ at 40.
         let times: Vec<f64> = (0..=45)
             .map(f64::from)
             .filter(|&t| respond(&mut m, t).reinforced)
             .collect();
-        assert_eq!(times, vec![10.0, 30.0, 41.0]);
+        assert_eq!(times, vec![10.0, 30.0, 40.0]);
     }
 
     // --- Meta ----------------------------------------------------------
@@ -406,5 +416,25 @@ mod tests {
         let out = respond(&mut m, 3.25);
         assert!(out.reinforced);
         assert_eq!(out.reinforcer.as_ref().unwrap().time, 3.25);
+    }
+
+    // --- Component clock ----------------------------------------------
+
+    // An FI component is timed from the preceding reinforcement
+    // (Ferster & Skinner, 1957, ch. 2, def. C), including one produced by
+    // the other component. mix FR 3 FI 4, one response per second: FR at
+    // 3 s, FI 4 s later at 7 s, FR at 10 s, FI at 14 s.
+    #[test]
+    fn fi_component_is_timed_from_the_preceding_reinforcement() {
+        let mut m = Mixed::new(vec![
+            Box::new(FR::new(3).unwrap()),
+            Box::new(crate::schedules::FI::new(4.0).unwrap()),
+        ])
+        .unwrap();
+        let times: Vec<f64> = (1..=14)
+            .map(f64::from)
+            .filter(|&t| respond(&mut m, t).reinforced)
+            .collect();
+        assert_eq!(times, vec![3.0, 7.0, 10.0, 14.0]);
     }
 }

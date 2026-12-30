@@ -132,6 +132,11 @@ impl Schedule for SecondOrder {
         self.last_now = None;
         self.unit_completions = 0;
     }
+
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.overall.activate(now, since_reinforcer);
+        self.unit.activate(now, since_reinforcer);
+    }
 }
 
 #[cfg(test)]

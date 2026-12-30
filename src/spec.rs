@@ -41,7 +41,11 @@
 //!   decides which component wins a tie on one tick). This needs the
 //!   `std` feature; a build without `std` reads an object's keys in
 //!   ascending order.
-//!
+//! * `Multiple` optionally takes `component_duration` (components change
+//!   every that many time units instead of after each reinforcement;
+//!   [`Multiple::with_component_duration`]) and `order`, `"cyclic"`
+//!   (default) or `"random"` ([`Multiple::with_random_order`]); `seed`
+//!   pins the random order and is rejected with the cyclic order.
 //! * `ProbabilisticReversal` takes `iti` and optionally the other fields
 //!   of [`ReversalConfig`] under their names, except that the omission
 //!   rule is the boolean `omission_resets_count` (default `false`,
@@ -404,15 +408,33 @@ fn build_pair(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
     Ok(schedule)
 }
 
+fn build_multiple(p: &Params<'_>) -> Result<Multiple> {
+    let mut mult = Multiple::new(
+        p.req_schedule_list("components")?,
+        p.opt_str_vec("stimuli")?,
+    )?;
+    if let Some(duration) = p.opt_f64("component_duration")? {
+        mult = mult.with_component_duration(duration)?;
+    }
+    let seed = p.opt_u64("seed")?;
+    match p.opt_str("order")?.unwrap_or("cyclic") {
+        "cyclic" if seed.is_some() => {
+            Err(config("Multiple.seed needs order \"random\"".to_string()))
+        }
+        "cyclic" => Ok(mult),
+        "random" => Ok(mult.with_random_order(seed)),
+        other => Err(config(format!(
+            "Multiple.order must be \"cyclic\" or \"random\", got {other:?}"
+        ))),
+    }
+}
+
 /// A type that holds a list of schedules.
 #[inline(never)]
 fn build_list(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
     let ty = p.ty;
     let schedule: Box<dyn Schedule> = match ty {
-        "Multiple" => Box::new(Multiple::new(
-            p.req_schedule_list("components")?,
-            p.opt_str_vec("stimuli")?,
-        )?),
+        "Multiple" => Box::new(build_multiple(p)?),
         "Mixed" => Box::new(Mixed::new(p.req_schedule_list("components")?)?),
         "Chained" => Box::new(Chained::new(
             p.req_schedule_list("components")?,

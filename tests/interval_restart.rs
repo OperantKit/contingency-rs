@@ -274,7 +274,8 @@ fn sequence_families_run_their_first_component_from_the_reinforcer() {
 
 #[test]
 fn sequence_families_run_a_later_component_from_its_entry() {
-    // FR 1 at 0.25, then FI 2 from its first step at 0.5 to 2.5.
+    // FR 1 at 0.25, then FI 2 from that completion to 2.25 (Ferster &
+    // Skinner, 1957, ch. 2, def. H: "timed from the completion").
     let chains: Vec<(&str, Boxed)> = vec![
         (
             "Chained",
@@ -289,7 +290,7 @@ fn sequence_families_run_a_later_component_from_its_entry() {
         let mut s = alt(fr(1_000_000), chain);
         assert_eq!(
             reinforced_at(s.as_mut(), 40),
-            vec![2.5, 5.0, 7.5, 10.0],
+            vec![2.25, 4.5, 6.75, 9.0],
             "{name}"
         );
     }
@@ -298,17 +299,17 @@ fn sequence_families_run_a_later_component_from_its_entry() {
 #[test]
 fn a_losing_sequence_goes_back_to_its_first_component() {
     // The chain is in its FI 2 link when FR 3 wins at 1.0; it then
-    // needs a response (2.0) and 2 time units from the step after it.
+    // needs a response (2.0) and 2 time units from that completion.
     let chain = Chained::new(vec![fr(1), fi(2.0)], None).unwrap();
     let mut s = alt(Box::new(chain), fr(3));
     assert!(!respond(s.as_mut(), 0.25).reinforced);
     assert!(!respond(s.as_mut(), 0.5).reinforced);
     assert!(respond(s.as_mut(), 1.0).reinforced);
     assert!(!respond(s.as_mut(), 2.0).reinforced);
-    s.step(2.1, None).unwrap();
-    assert!(!respond(s.as_mut(), 4.0).reinforced);
+    s.step(2.1, None).unwrap(); // a tick after the completion changes nothing
+    assert!(!respond(s.as_mut(), 3.9).reinforced);
     // FR 3 completes here too, and the chain is listed first.
-    let o = respond(s.as_mut(), 4.1);
+    let o = respond(s.as_mut(), 4.0);
     assert_eq!(
         o.meta.get("alternative_winner"),
         Some(&contingency::types::MetaValue::Str("first".into()))
@@ -343,7 +344,7 @@ fn every_component_of_a_chain_takes_its_series_one_by_one() {
         let o = respond(&mut chain, t);
         if o.meta.contains_key("chain_transition") {
             a.push(t - start);
-            start = t + GRID; // the link's clock starts on its first step
+            start = t; // the link's clock starts at the transition
         } else if o.reinforced {
             b.push(t - start);
             start = t;
@@ -487,7 +488,7 @@ fn compounds_nested_in_a_chain_are_timed_from_the_reinforcer() {
         let mut s = alt(fr(1_000_000), Box::new(chain));
         assert_eq!(
             reinforced_at(s.as_mut(), 40),
-            vec![2.5, 5.0, 7.5, 10.0],
+            vec![2.25, 4.5, 6.75, 9.0],
             "{name}"
         );
     }
@@ -580,10 +581,9 @@ fn a_component_that_was_not_stepped_keeps_its_interval() {
                 s.restart(t, false);
             }
             respond(s.as_mut(), 4.0);
-            respond(s.as_mut(), 5.0); // enters the second link
-            respond(s.as_mut(), 6.0); // its clock starts here
-            assert!(!respond(s.as_mut(), 6.0 + want - 0.01).reinforced, "{name}");
-            assert!(respond(s.as_mut(), 6.0 + want).reinforced, "{name}");
+            respond(s.as_mut(), 5.0); // enters the second link; its clock starts here
+            assert!(!respond(s.as_mut(), 5.0 + want - 0.01).reinforced, "{name}");
+            assert!(respond(s.as_mut(), 5.0 + want).reinforced, "{name}");
             s.reset();
             if again {
                 break;
@@ -731,10 +731,9 @@ fn a_component_that_ran_once_takes_one_interval_over_two_restarts() {
     respond(&mut s, 2.0);
     s.restart(2.0, false);
     s.restart(3.0, false);
-    respond(&mut s, 4.0);
-    respond(&mut s, 5.0); // its clock starts here
-    assert!(!respond(&mut s, 5.0 + want - 0.01).reinforced);
-    assert!(respond(&mut s, 5.0 + want).reinforced);
+    respond(&mut s, 4.0); // enters the second link; its clock starts here
+    assert!(!respond(&mut s, 4.0 + want - 0.01).reinforced);
+    assert!(respond(&mut s, 4.0 + want).reinforced);
 
     // The same for a probe that is not stepped in between.
     let mut s = Interpolate::new(ext(), link(), 1e6, 1e5, Some(0.0)).unwrap();

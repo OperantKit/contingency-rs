@@ -19,6 +19,12 @@
 //! to have the same timestamp as `now` — consistent contract across
 //! the schedule family.
 //!
+//! # Start of the clock
+//!
+//! A schedule used alone starts its clock on its first step. As a
+//! component of a sequence compound (Multiple, Chained, Tandem, Mixed)
+//! it starts at the transition into it ([`Schedule::activate`]).
+//!
 //! # Single-fire per step
 //!
 //! If [`Schedule::step`] is called with a `now` that has advanced by
@@ -137,6 +143,11 @@ impl Schedule for FT {
     fn reset(&mut self) {
         self.anchor = None;
         self.last_now = None;
+    }
+
+    /// The first interval begins at `now`; one that has begun goes on.
+    fn activate(&mut self, now: f64, _since_reinforcer: Option<f64>) {
+        self.anchor.get_or_insert(now);
     }
 }
 
@@ -277,6 +288,11 @@ impl Schedule for VT {
         self.last_now = None;
         self.reload_sequence();
     }
+
+    /// The first interval begins at `now`; one that has begun goes on.
+    fn activate(&mut self, now: f64, _since_reinforcer: Option<f64>) {
+        self.anchor.get_or_insert(now);
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -380,6 +396,11 @@ impl Schedule for RT {
         self.required = Self::draw_interval(&mut self.current_rng, self.mean);
         self.anchor = None;
         self.last_now = None;
+    }
+
+    /// The first interval begins at `now`; one that has begun goes on.
+    fn activate(&mut self, now: f64, _since_reinforcer: Option<f64>) {
+        self.anchor.get_or_insert(now);
     }
 }
 

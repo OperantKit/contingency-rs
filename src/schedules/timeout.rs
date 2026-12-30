@@ -154,6 +154,10 @@ impl Schedule for Timeout {
         self.timeout_ends = None;
         self.last_now = None;
     }
+
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.inner.activate(now, since_reinforcer);
+    }
 }
 
 #[cfg(test)]

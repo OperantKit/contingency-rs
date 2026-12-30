@@ -64,6 +64,25 @@ pub trait Schedule: Send {
         self.reset();
     }
 
+    /// Tell the schedule that it came into force at `now`, before any
+    /// step there.
+    ///
+    /// Called by the sequence compounds (Multiple, Chained, Tandem,
+    /// Mixed) on the component they enter, with the transition on that
+    /// component's own clock, and on their first component when they are
+    /// restarted. `since_reinforcer` is the time since the last reinforcer
+    /// the compound delivered (0 when the transition delivered it), or
+    /// `None` if there was none; completing a non-terminal link of a
+    /// chain delivers none.
+    ///
+    /// The default does nothing. FT, VT, RT and DRO, which otherwise
+    /// start their clock on their first step, start it at `now` instead;
+    /// a clock that has started keeps the time it had accumulated. The
+    /// compounds and wrappers pass the call on to their components; the
+    /// trial-based schedules do not. A schedule that is never told, such
+    /// as one used alone, starts its clock on its first step.
+    fn activate(&mut self, _now: f64, _since_reinforcer: Option<f64>) {}
+
     /// Report whether a response `event` at `now` would reinforce,
     /// without changing this schedule's state.
     ///
@@ -139,6 +158,10 @@ impl<T: Schedule + ?Sized> Schedule for Box<T> {
 
     fn restart(&mut self, now: f64, reinforced: bool) {
         (**self).restart(now, reinforced)
+    }
+
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        (**self).activate(now, since_reinforcer)
     }
 
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {

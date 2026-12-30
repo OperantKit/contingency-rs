@@ -118,10 +118,7 @@ impl Interpolate {
         self.first_probe_at
     }
 
-    fn in_probe_window(&self, now: f64) -> bool {
-        let Some(anchor) = self.anchor else {
-            return false;
-        };
+    fn in_probe_window(&self, anchor: f64, now: f64) -> bool {
         let t = now - anchor - self.first_probe_at;
         if t < -TIME_TOL {
             return false;
@@ -136,12 +133,10 @@ impl Schedule for Interpolate {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
-        if self.anchor.is_none() {
-            self.anchor = Some(now);
-        }
+        let anchor = *self.anchor.get_or_insert(now);
         self.last_now = Some(now);
 
-        let in_probe = self.in_probe_window(now);
+        let in_probe = self.in_probe_window(anchor, now);
         let inner = if in_probe {
             self.probe.step(now, event)?
         } else {
@@ -168,6 +163,16 @@ impl Schedule for Interpolate {
         self.probe.restart(now);
         self.anchor = None;
         self.last_now = None;
+    }
+
+    /// Passed on to the component in force at `now`. The probe windows
+    /// still count from the first step.
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        if self.in_probe_window(self.anchor.unwrap_or(now), now) {
+            self.probe.activate(now, since_reinforcer);
+        } else {
+            self.base.activate(now, since_reinforcer);
+        }
     }
 }
 

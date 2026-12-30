@@ -84,7 +84,9 @@ class Schedule(Protocol):
 6. **最初のステップでアンカー**。「アンカーからの経過時間」を追跡
    するスケジュール (FT, VT, RT, DRO) は、受信した最初の `now` で
    内部クロックをアンカーする。したがって最初のステップでは決して
-   強化しない。
+   強化しない。例外は `Multiple`・`Chained`・`Tandem`・`Mixed` が入った
+   コンポーネントで、時計は遷移の時刻から始まる (下の `activate`) ため、
+   時間が経っていれば最初のステップで強化する。
 
 ### `reset()`
 
@@ -114,6 +116,15 @@ class Schedule(Protocol):
 `Chained`・`Tandem`・`SecondOrder`・`Overlay`・`Interpolate`・`Timeout`・
 `ResponseCost` は構築直後の状態に戻り、自分の成分へ渡す。ほかのスケジュール
 は reset される。
+
+### `activate(now, since_reinforcer)` (Rust)
+
+`Multiple`・`Chained`・`Tandem`・`Mixed` が、入ったコンポーネントへ、その
+コンポーネントの時計での遷移の時刻を渡して呼ぶ。自分が restart されたときは
+最初のコンポーネントへ呼ぶ。FT・VT・RT・DRO は、時計がまだ始まっていなければ
+`now` から始める。`since_reinforcer` は複合スケジュールが直前に出した強化子からの
+経過時間 (無ければ `None`)。複合スケジュールと包みは自分のコンポーネントへ渡す。
+ほかのスケジュールでは何もしない。
 
 ## 値オブジェクト
 

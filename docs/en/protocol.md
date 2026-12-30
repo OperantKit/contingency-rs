@@ -83,7 +83,10 @@ class Schedule(Protocol):
    `Reinforcer.time == now`.
 6. **Anchor on first step.** Schedules that track "elapsed time since
    anchor" (FT, VT, RT, DRO) anchor their internal clock at the first
-   `now` received. The first step therefore never reinforces.
+   `now` received. The first step therefore never reinforces. The
+   exception is a component that `Multiple`, `Chained`, `Tandem` or
+   `Mixed` enters: its clock starts at the transition (`activate`
+   below), so its first step reinforces if the time has elapsed.
 
 ### `reset()`
 
@@ -114,6 +117,16 @@ restarted), the next one otherwise.
 `Chained`, `Tandem`, `SecondOrder`, `Overlay`, `Interpolate`, `Timeout`
 and `ResponseCost` return to their post-construction state and pass the
 call on to their components. Every other schedule is reset.
+
+### `activate(now, since_reinforcer)` (Rust)
+
+What `Multiple`, `Chained`, `Tandem` and `Mixed` call on the component
+they enter, with the transition on that component's own clock, and on
+their first component when they are restarted. FT, VT, RT and DRO start
+their clock at `now` if it has not started. `since_reinforcer` is the
+time since the last reinforcer the compound delivered, or `None`. The
+compounds and wrappers pass the call on to their components. For every
+other schedule it does nothing.
 
 ## Value objects
 

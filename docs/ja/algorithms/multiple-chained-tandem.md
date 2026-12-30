@@ -24,14 +24,16 @@ https://doi.org/10.1901/jeab.1961.4-57
 活性コンポーネントのみが受け取る。各コンポーネントは自分の時計を
 持ち、その時計は活性中にだけ進む。複合スケジュールはコンポーネントに
 その時計の時刻を渡し、強化子の時刻を元の時刻へ戻す。新たに活性化
-したコンポーネントの時計は **活性化後の最初のステップ** で、それまで
-活性中に経過した時間 (初めての活性化なら 0) から再開する。したがって
-時間ベース内側スケジュールは、セッション開始やそのコンポーネントの
-前回の強化ではなく、活性化後の最初のステップでアンカーする。これは
-リンク遷移時に S^D とクロックがともに再スタートする実際のオペラント箱
-と一致する。遷移から最初のステップまでの間はどのコンポーネントの時計にも
-数えないので、時間ベースのリンクは狙う時間精度に足りる細かさでステップ
-すること。
+したコンポーネントの時計は **遷移の時刻** (前のコンポーネントが完了または
+強化した step の時刻) で、それまで活性中に経過した時間 (初めての活性化
+なら 0) から再開する。したがって後のコンポーネントの間隔スケジュール
+(FI・VI・RI) は、遷移と次の反応の間に呼び出し側が step を打つかどうかに
+関わらず、遷移から計る ("In tand FR 300 FI 5 a response is reinforced
+after the lapse of 5 seconds, timed from the completion of 300 responses";
+Ferster & Skinner, 1957)。自分の時計を始めるスケジュール (FT・VT・RT・DRO) も
+遷移を知らされ、初めての活性化でも 2 回目以降でも遷移から計る。毎秒 1 反応の
+`chain FR 5 FT 10` は、比率の完了のたびにその 10 秒後に強化する。セッションの初めの最初のコンポーネントは遷移で
+入るのではないので、FT・VT・RT・DRO は単独のときと同じく最初のステップから計る。
 
 外側の複合スケジュールが `now` に並びを restart すると
 ([プロトコル](../protocol.md))、最初のコンポーネントが活性になり、すべての
@@ -39,9 +41,19 @@ https://doi.org/10.1901/jeab.1961.4-57
 
 ## `Multiple` (`mult`)
 
-コンポーネントを循環的に回転し、それぞれが独自の S^D を持つ。活性
-コンポーネント上での強化は一次強化子を供給し、活性インデックスを
-進める (最後の次は 0 にラップする)。
+コンポーネントが交替で働き、それぞれが独自の S^D を持つ。交替のしかたは 2 つの設定で決まる:
+
+- **いつ替わるか。** 既定では、活性コンポーネント上での強化が一次強化子を供給し、
+  次の step から次のコンポーネントが活性になる。`component_duration = d` を与えると、
+  各コンポーネントは入った時刻から `d` 時間単位のあいだ、強化の有無にかかわらず働き続ける。
+  交替は期間の終わりの時刻に起こり (その時刻に step が無くても同じ)、終わりちょうどの
+  step は次のコンポーネントに属する。Reynolds (1961, p. 58) は第 1 コンポーネント 3 分・第 2 コンポーネント
+  3 分を交互に行った。Ferster and Skinner (1957) も強化と無関係に 4 分ごとに替える手続きを
+  報告している。期間は時刻 0 (外側の複合が restart したときはその時刻) から数える。コンポーネントの時計と同じ。
+- **次にどれが来るか。** 既定は循環の順 (最後の次は 0)。無作為の順では、次のコンポーネントを
+  直前に離れたものも含めた全コンポーネントから等確率で引くので、同じコンポーネントが続くこと
+  もある。Ferster and Skinner (1957) はコンポーネントが「たいていは無作為に」交替すると定義している。
+  種で順序が決まり、リセットで同じ順序を繰り返す。最初のコンポーネントは常に 0。
 
 ### 状態
 
@@ -51,27 +63,38 @@ https://doi.org/10.1901/jeab.1961.4-57
 | `stimuli` | list[str] (一意) |
 | `active` | int (活性インデックス) |
 | `last_now` | float? |
+| `component_duration` | float? (時間で替えるとき) |
+| `period_origin`, `periods_ended` | float, int (時間で替えるとき。期間は `period_origin + k * d` で終わる) |
+| `order` | 循環、または種つきの無作為 |
 
 ### Step 擬似コード
 
 ```
 fn step(now, event):
     // 単調 + イベント検証
+    if component_duration is d:
+        while now >= (end = period_origin + (periods_ended + 1) * d):  // TIME_TOL の範囲で
+            periods_ended += 1
+            active = next()                    // 時計は `end` で切り替わる
     inner = components[active].step(now, event)
     stim = stimuli[active]
     meta = dict(inner.meta)
     meta["current_component"] = stim
     if inner.reinforced:
-        active = (active + 1) mod N
+        if component_duration is None:
+            active = next()
         return Outcome::reinforced_with_meta(inner.reinforcer, meta)
     return Outcome::unreinforced_with_meta(meta)
 ```
+
+`next()` は循環の順では `(active + 1) mod N`、無作為の順では `0..N` からの一様な抽選。
 
 ### Reset
 
 - `active = 0`
 - すべてのコンポーネントをリセット。
 - `last_now = None`
+- `period_origin = 0`、`periods_ended = 0`。無作為の順は種から始め直す。外側の複合が `now` で restart したときは `period_origin = now` とし、無作為の順はそのまま続ける。
 
 ## `Chained` (`chain`)
 

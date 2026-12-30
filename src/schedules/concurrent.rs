@@ -816,6 +816,20 @@ impl Schedule for Concurrent {
         }
         self.clear_changeover();
     }
+
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        for s in self.components.values_mut() {
+            s.activate(now, since_reinforcer);
+        }
+        for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
+            s.activate(now, since_reinforcer);
+        }
+        if let Some(cp) = self.punish_changeover.as_mut() {
+            for s in cp.schedules_mut() {
+                s.activate(now, since_reinforcer);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
