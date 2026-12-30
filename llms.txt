@@ -37,7 +37,10 @@ A schedule is driven by `schedule.step(now, event)`; `event` is `Some(&ResponseE
 
 ## Docs
 
-- [README](https://github.com/OperantKit/contingency-rs/blob/main/README.md): scope, example, why not to hand-roll a schedule, semantic invariants
+- [README](https://github.com/OperantKit/contingency-rs/blob/main/README.md): what it does, example, when to use it
+- [Schedules](https://github.com/OperantKit/contingency-rs/blob/main/docs/en/schedules.md): every schedule, concurrent example
+- [Bindings](https://github.com/OperantKit/contingency-rs/blob/main/docs/en/bindings.md): C, Python, WebAssembly, Swift/Kotlin, and the `dsl` feature
+- [HIL](https://github.com/OperantKit/contingency-rs/blob/main/docs/en/hil.md): `hw`, `contingency-hil`, `contingency-hil-serial`
 - [AGENTS.md](https://github.com/OperantKit/contingency-rs/blob/main/AGENTS.md): when to use this crate and what not to do
 - [Correspondence with contingency-py](https://github.com/OperantKit/contingency-rs/blob/main/docs/en/correspondence.md): 1:1 mapping to the Python port
 

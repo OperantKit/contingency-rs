@@ -74,3 +74,13 @@ pub struct ReadmeDoctests;
 #[cfg(doctest)]
 #[doc = include_str!("../README.ja.md")]
 pub struct ReadmeJaDoctests;
+
+/// Compiles and runs every `rust` code block in `docs/en/schedules.md` as a doctest.
+#[cfg(doctest)]
+#[doc = include_str!("../docs/en/schedules.md")]
+pub struct SchedulesDoctests;
+
+/// Compiles and runs every `rust` code block in `docs/ja/schedules.md` as a doctest.
+#[cfg(doctest)]
+#[doc = include_str!("../docs/ja/schedules.md")]
+pub struct SchedulesJaDoctests;
