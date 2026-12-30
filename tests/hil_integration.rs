@@ -1,6 +1,7 @@
 //! Integration test for the `contingency-hil` binary.
 //!
-//! Spawns the binary on an ephemeral local port, pushes JSONL `response`
+//! Spawns the binary with `--port 0`, reads the port that the system chose
+//! from its start-up line, pushes JSONL `response`
 //! messages across a TCP socket, and asserts on the `reinforcer` JSONL
 //! messages the binary emits back.
 //!
@@ -15,8 +16,8 @@
 
 use std::collections::HashSet;
 use std::io::{BufRead, BufReader, Read, Write};
-use std::net::{SocketAddr, TcpListener, TcpStream};
-use std::process::{Child, Command, Stdio};
+use std::net::TcpStream;
+use std::process::{Child, ChildStderr, Command, Stdio};
 use std::thread;
 use std::time::{Duration, Instant};
 
@@ -24,16 +25,8 @@ use serde_json::{json, Value};
 
 use contingency::spec::SPEC_TYPES;
 
-/// Grab an ephemeral local port by binding to 0 and recording the
-/// assigned port number, then immediately dropping the listener.
-fn pick_free_port() -> u16 {
-    let listener = TcpListener::bind("127.0.0.1:0").expect("bind ephemeral");
-    let addr: SocketAddr = listener.local_addr().expect("local_addr");
-    addr.port()
-}
-
 /// Ensure the child is reaped even if the test panics mid-flight.
-struct ChildGuard(Child);
+struct ChildGuard(Child, BufReader<ChildStderr>);
 
 impl Drop for ChildGuard {
     fn drop(&mut self) {
@@ -53,48 +46,35 @@ impl ChildGuard {
     /// Stderr of a child that has already exited.
     fn stderr_text(&mut self) -> String {
         let mut text = String::new();
-        if let Some(err) = self.0.stderr.as_mut() {
-            let _ = err.read_to_string(&mut text);
-        }
+        let _ = self.1.read_to_string(&mut text);
         text
     }
 }
 
-fn spawn_hil(port: u16, spec: &str) -> ChildGuard {
-    let child = Command::new(env!("CARGO_BIN_EXE_contingency-hil"))
-        .args(["--port", &port.to_string(), "--schedule", spec])
+fn spawn_hil(spec: &str) -> ChildGuard {
+    let mut child = Command::new(env!("CARGO_BIN_EXE_contingency-hil"))
+        .args(["--port", "0", "--schedule", spec])
         .stdin(Stdio::null())
         .stdout(Stdio::null())
         .stderr(Stdio::piped())
         .spawn()
         .expect("spawn contingency-hil");
-    ChildGuard(child)
+    let stderr = BufReader::new(child.stderr.take().expect("stderr is piped"));
+    ChildGuard(child, stderr)
 }
 
-/// Retry connection until the HIL binary has its listener up. Panics
-/// with the binary's stderr if it exits before listening.
-fn connect_with_retry(guard: &mut ChildGuard, port: u16, timeout: Duration) -> TcpStream {
-    let deadline = Instant::now() + timeout;
-    let mut last_err: Option<std::io::Error> = None;
-    while Instant::now() < deadline {
-        if let Ok(Some(status)) = guard.0.try_wait() {
-            panic!(
-                "contingency-hil exited ({status}) before listening: {}",
-                guard.stderr_text()
-            );
-        }
-        match TcpStream::connect(("127.0.0.1", port)) {
-            Ok(s) => return s,
-            Err(e) => {
-                last_err = Some(e);
-                thread::sleep(Duration::from_millis(25));
-            }
+/// Connect to the port that the binary prints once its listener is up.
+/// Panics with the binary's stderr if it exits before listening.
+fn connect(guard: &mut ChildGuard) -> TcpStream {
+    let mut said = String::new();
+    while guard.1.read_line(&mut said).expect("read stderr") > 0 {
+        let last = said.lines().last().unwrap_or_default();
+        if let Some((_, port)) = last.rsplit_once("listening on 127.0.0.1:") {
+            let port: u16 = port.parse().expect("port number");
+            return TcpStream::connect(("127.0.0.1", port)).expect("connect");
         }
     }
-    panic!(
-        "could not connect to contingency-hil on 127.0.0.1:{port} within {:?}: {:?}",
-        timeout, last_err
-    );
+    panic!("contingency-hil exited before listening: {said}");
 }
 
 /// Poll a child process until it exits or the deadline elapses; return
@@ -115,9 +95,8 @@ fn wait_for_exit(child: &mut Child, timeout: Duration) -> bool {
 /// socket, and check that it exits successfully. Returns the parsed
 /// `reinforcer` messages in arrival order.
 fn run_session(spec: &Value, responses: &[(f64, &str)]) -> Vec<Value> {
-    let port = pick_free_port();
-    let mut guard = spawn_hil(port, &spec.to_string());
-    let stream = connect_with_retry(&mut guard, port, Duration::from_secs(5));
+    let mut guard = spawn_hil(&spec.to_string());
+    let stream = connect(&mut guard);
     stream
         .set_read_timeout(Some(Duration::from_secs(5)))
         .expect("set_read_timeout");
@@ -286,9 +265,8 @@ fn hil_fr3_reinforces_on_third_response() {
 
 #[test]
 fn hil_ignores_unknown_message_types() {
-    let port = pick_free_port();
-    let mut guard = spawn_hil(port, r#"{"type":"FR","params":{"n":1}}"#);
-    let stream = connect_with_retry(&mut guard, port, Duration::from_secs(5));
+    let mut guard = spawn_hil(r#"{"type":"FR","params":{"n":1}}"#);
+    let stream = connect(&mut guard);
     stream
         .set_read_timeout(Some(Duration::from_secs(3)))
         .expect("set_read_timeout");
@@ -404,8 +382,7 @@ fn hil_concurrent_routes_by_operandum() {
 
 #[test]
 fn hil_rejects_unknown_schedule_type_at_start_up() {
-    let port = pick_free_port();
-    let mut guard = spawn_hil(port, r#"{"type":"NotASchedule"}"#);
+    let mut guard = spawn_hil(r#"{"type":"NotASchedule"}"#);
     assert!(
         wait_for_exit(&mut guard.0, Duration::from_secs(5)),
         "contingency-hil kept running with an unknown schedule type"

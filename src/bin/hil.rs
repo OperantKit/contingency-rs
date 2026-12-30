@@ -55,7 +55,7 @@ const DEFAULT_CHANNEL: &str = "food";
     about = "JSONL/TCP HIL bridge for the contingency schedule engine"
 )]
 struct Cli {
-    /// TCP port to listen on.
+    /// TCP port to listen on; 0 lets the system choose one.
     #[arg(long, default_value_t = 7788)]
     port: u16,
 
@@ -96,7 +96,9 @@ fn main() -> Result<()> {
 
     let listener = TcpListener::bind((cli.host.as_str(), cli.port))
         .with_context(|| format!("binding {}:{}", cli.host, cli.port))?;
-    eprintln!("contingency-hil listening on {}:{}", cli.host, cli.port);
+    // With `--port 0` the system chooses the port, so print the real one.
+    let port = listener.local_addr().map_or(cli.port, |addr| addr.port());
+    eprintln!("contingency-hil listening on {}:{port}", cli.host);
 
     // One-shot design: serve a single client, then exit. Callers that
     // want multi-session support can wrap this binary in a supervisor

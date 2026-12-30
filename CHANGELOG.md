@@ -51,6 +51,7 @@
 
 ### Fixed
 
+- `contingency-hil --port 0` prints the port that the system chose instead of 0.
 - **`FT` as the `incorrect` or `falseAlarm` of `MTS` / `GoNoGo` in the DSL is a timeout** (`incorrect_duration`, `miss_duration`, `false_alarm_duration` in the spec), as contingency-dsl defines it. It ran as a schedule of reinforcement and delivered reinforcers after errors. `VT` and `RT` there, and an `FT` inside another schedule (`TO`, `ResponseCost`, a second-order schedule), are a `Config` error. An `FT` as `consequence`, and one given to the engine directly, stay schedules.
 - The DSL parameter `incorrect` of `GoNoGo` is the schedule of a miss, as contingency-dsl defines it (`go-nogo.md`, §3-5). It was given to the correct withholding of a NoGo trial, which has no programmed consequence. `incorrect=EXT`, the default, behaves as before.
 - The `richardson_roberts` progressive-ratio step function is the equation of Richardson and Roberts (1996, p. 4), `round(5 * e^(0.2 * j) - 5)` with `j = n + 1`, for every index. It returned a table of 30 values whose 7th was 16 (the printed series and the equation give 15) and whose 29th was 1647 (the equation gives 1646), and extrapolated beyond the 30th by the ratio of the last two values (2458, 3003, 3668, ... instead of 2459, 3004, 3670, ...). Values at or above `u32::MAX` (from index 102) saturate to `u32::MAX` as before.
