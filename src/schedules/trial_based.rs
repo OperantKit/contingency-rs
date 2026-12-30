@@ -930,6 +930,17 @@ enum GngPhase {
 
 /// Go/NoGo discrimination schedule.
 ///
+/// Each outcome of a trial has a schedule of its own:
+///
+/// | | Response | No response |
+/// |---|---|---|
+/// | Go | `correct_go_schedule` (`None`: CRF) | `miss` |
+/// | NoGo | `false_alarm` | `correct_nogo_schedule` |
+///
+/// `None` gives no consequence, except for `correct_go_schedule`. The two
+/// outcomes without a response are settled at the end of the response window,
+/// so their schedules are stepped there with a time tick.
+///
 /// # References
 ///
 /// Nevin, J. A. (1969). Signal detection theory and operant behavior.
@@ -942,6 +953,7 @@ pub struct GoNoGo {
     correct_go_schedule: Option<Box<dyn Schedule>>,
     correct_nogo_schedule: Option<Box<dyn Schedule>>,
     false_alarm: Option<Box<dyn Schedule>>,
+    miss: Option<Box<dyn Schedule>>,
     seed: Option<u64>,
     rng: PyRandom,
     phase: GngPhase,
@@ -997,6 +1009,7 @@ impl GoNoGo {
             correct_go_schedule,
             correct_nogo_schedule,
             false_alarm,
+            miss: None,
             seed,
             rng,
             phase,
@@ -1006,6 +1019,13 @@ impl GoNoGo {
             last_now: None,
             pending_outcome_label: None,
         })
+    }
+
+    /// Set the schedule of a miss, a Go trial without a response. `None`
+    /// (the default) gives it no consequence.
+    pub fn with_miss(mut self, miss: Option<Box<dyn Schedule>>) -> Self {
+        self.miss = miss;
+        self
     }
 
     /// Probability a trial is Go.
@@ -1160,28 +1180,28 @@ impl Schedule for GoNoGo {
                     let started = self.phase_started.unwrap();
                     if now - started >= self.response_window - TIME_TOL {
                         let boundary = started + self.response_window;
-                        if self.current_is_go {
-                            self.enter_iti(boundary, "incorrect");
+                        let (phase, label, slot) = if self.current_is_go {
+                            // The phase after this step, as for a miss without a schedule.
+                            ("iti", "incorrect", &mut self.miss)
                         } else {
-                            // NoGo withhold.
-                            if let Some(sched) = self.correct_nogo_schedule.as_mut() {
-                                let sub = sched.step(boundary, None)?;
-                                let trial_idx = self.trial_index;
-                                let mut meta = alloc::collections::BTreeMap::new();
-                                meta.insert("phase".into(), MetaValue::Str("nogo".into()));
-                                meta.insert("trial_index".into(), MetaValue::Int(trial_idx as i64));
-                                meta.insert(
-                                    "trial_outcome".into(),
-                                    MetaValue::Str("correct_withhold".into()),
-                                );
-                                resolution_outcome = Some(Outcome {
-                                    reinforced: sub.reinforced,
-                                    reinforcer: sub.reinforcer,
-                                    meta,
-                                });
-                            }
-                            self.enter_iti(boundary, "correct_withhold");
+                            ("nogo", "correct_withhold", &mut self.correct_nogo_schedule)
+                        };
+                        if let Some(sched) = slot.as_mut() {
+                            let sub = sched.step(boundary, None)?;
+                            let mut meta = alloc::collections::BTreeMap::new();
+                            meta.insert("phase".into(), MetaValue::Str(phase.into()));
+                            meta.insert(
+                                "trial_index".into(),
+                                MetaValue::Int(self.trial_index as i64),
+                            );
+                            meta.insert("trial_outcome".into(), MetaValue::Str(label.into()));
+                            resolution_outcome = Some(Outcome {
+                                reinforced: sub.reinforced,
+                                reinforcer: sub.reinforcer,
+                                meta,
+                            });
                         }
+                        self.enter_iti(boundary, label);
                         progressed = true;
                     }
                 }
@@ -1249,6 +1269,9 @@ impl Schedule for GoNoGo {
             s.reset();
         }
         if let Some(s) = self.false_alarm.as_mut() {
+            s.reset();
+        }
+        if let Some(s) = self.miss.as_mut() {
             s.reset();
         }
     }
@@ -1771,6 +1794,76 @@ mod tests {
             Some(&MetaValue::Str("correct_withhold".into()))
         );
         assert!(!o.reinforced);
+    }
+
+    // ---- GoNoGo misses --------------------------------------------------
+
+    /// Steps `n` trials and returns `(trial_outcome, reinforced)` of each.
+    /// `respond` says whether to respond 0.5 into a Go (`true`) or NoGo trial.
+    fn gonogo_trials(g: &mut GoNoGo, n: u32, respond: fn(bool) -> bool) -> Vec<(String, bool)> {
+        let mut now = 0.0;
+        let mut seen = Vec::new();
+        for _ in 0..n {
+            g.step(now, None).unwrap();
+            let out = if respond(g.current_is_go()) {
+                now += 0.5;
+                g.step(now, Some(&main_ev(now))).unwrap()
+            } else {
+                now += g.response_window();
+                g.step(now, None).unwrap()
+            };
+            let Some(MetaValue::Str(label)) = out.meta.get("trial_outcome") else {
+                panic!("the trial did not end");
+            };
+            seen.push((label.clone(), out.reinforced));
+            now += g.iti();
+        }
+        seen
+    }
+
+    fn every_tick() -> Box<dyn Schedule> {
+        Box::new(crate::schedules::FT::new(0.001).unwrap())
+    }
+
+    #[test]
+    fn gonogo_miss_schedule_follows_a_miss_and_not_a_correct_withhold() {
+        let mut g = GoNoGo::new(0.5, 2.0, 1.0, None, None, None, Some(5))
+            .unwrap()
+            .with_miss(Some(every_tick()));
+        let seen = gonogo_trials(&mut g, 40, |_| false);
+        // FT starts its clock on the first miss, so that one does not reinforce.
+        let misses: Vec<bool> = seen
+            .iter()
+            .filter(|(label, _)| label == "incorrect")
+            .map(|(_, reinforced)| *reinforced)
+            .collect();
+        assert!(misses.len() > 5);
+        assert!(!misses[0] && misses[1..].iter().all(|r| *r));
+        assert!(seen
+            .iter()
+            .all(|(label, reinforced)| label == "incorrect" || !reinforced));
+    }
+
+    #[test]
+    fn gonogo_miss_schedule_does_not_follow_a_false_alarm() {
+        let mut g = GoNoGo::new(0.5, 2.0, 1.0, None, None, None, Some(5))
+            .unwrap()
+            .with_miss(Some(every_tick()));
+        let seen = gonogo_trials(&mut g, 40, |_| true);
+        assert!(seen.iter().any(|(label, _)| label == "false_alarm"));
+        assert!(seen
+            .iter()
+            .all(|(label, reinforced)| *reinforced == (label == "correct")));
+    }
+
+    #[test]
+    fn gonogo_reset_restarts_the_miss_schedule() {
+        let mut g = GoNoGo::new(0.5, 2.0, 1.0, None, None, None, Some(5))
+            .unwrap()
+            .with_miss(Some(every_tick()));
+        let first = gonogo_trials(&mut g, 20, |_| false);
+        g.reset();
+        assert_eq!(gonogo_trials(&mut g, 20, |_| false), first);
     }
 
     // ---- GoNoGo distribution / seeding / monotonicity -------------------

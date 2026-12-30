@@ -1406,7 +1406,7 @@ impl Translator {
                         ("response_window", window),
                         ("iti", time("ITI", "ITI_unit")?.unwrap_or(zero)),
                         ("correct_go_schedule", nested("consequence")?),
-                        ("correct_nogo_schedule", nested("incorrect")?),
+                        ("miss", nested("incorrect")?),
                         ("false_alarm", nested("falseAlarm")?),
                         ("seed", next_seed(scope)?),
                     ],

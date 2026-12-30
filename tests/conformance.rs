@@ -532,6 +532,11 @@ fn trial_gonogo_p05_seed1() {
 }
 
 #[test]
+fn trial_gonogo_miss_seed1() {
+    run_fixture("trial/gonogo_miss_seed1.json");
+}
+
+#[test]
 fn trial_reversal_certain_criterion3() {
     run_fixture("trial/reversal_certain_criterion3.json");
 }

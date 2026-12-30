@@ -510,15 +510,18 @@ fn build_matching_to_sample(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
 fn build_go_no_go(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
     let ty = p.ty;
     let schedule: Box<dyn Schedule> = match ty {
-        "GoNoGo" => Box::new(GoNoGo::new(
-            p.opt_f64("go_probability")?.unwrap_or(0.5),
-            p.opt_f64("response_window")?.unwrap_or(5.0),
-            p.opt_f64("iti")?.unwrap_or(5.0),
-            p.opt_schedule("correct_go_schedule")?,
-            p.opt_schedule("correct_nogo_schedule")?,
-            p.opt_schedule("false_alarm")?,
-            p.opt_u64("seed")?,
-        )?),
+        "GoNoGo" => Box::new(
+            GoNoGo::new(
+                p.opt_f64("go_probability")?.unwrap_or(0.5),
+                p.opt_f64("response_window")?.unwrap_or(5.0),
+                p.opt_f64("iti")?.unwrap_or(5.0),
+                p.opt_schedule("correct_go_schedule")?,
+                p.opt_schedule("correct_nogo_schedule")?,
+                p.opt_schedule("false_alarm")?,
+                p.opt_u64("seed")?,
+            )?
+            .with_miss(p.opt_schedule("miss")?),
+        ),
         _ => return Err(unknown_type(ty)),
     };
     Ok(schedule)
