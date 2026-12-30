@@ -192,5 +192,22 @@ fn a_punisher_does_not_stop_the_clocks() {
 
 #[test]
 fn components_is_a_known_annotation() {
-    check_annotations("Mult(FI 5-s, EXT) @components(duration=60-s)").unwrap();
+    for name in ["components", "procedure.components"] {
+        let text = format!("Mult(FI 5-s, EXT) @{name}(duration=60-s)");
+        check_annotations(&text).unwrap();
+        assert_eq!(every_second(&text, 125).1, [0, 60, 120]);
+    }
+    for wrong in ["subjects.components", "procedure.component"] {
+        let text = format!("Mult(FI 5-s, EXT) @{wrong}(duration=60-s)");
+        assert!(check_annotations(&text).is_err(), "{wrong}");
+        assert!(from_dsl_str(&text).is_err(), "{wrong}");
+    }
+}
+
+/// The names of an import are read; a schedule of it cannot be run.
+#[test]
+fn a_schedule_of_an_imported_module_is_refused() {
+    assert!(from_dsl_str("import contingency_lab\nFR 5").is_ok());
+    let result = from_dsl_str("import contingency_lab\nConc(FR 5, contingency_lab.Foo(3))");
+    assert!(matches!(result, Err(BridgeError::Config(_))));
 }

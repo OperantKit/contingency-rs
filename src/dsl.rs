@@ -75,6 +75,7 @@ use std::cell::Cell;
 use std::collections::BTreeMap;
 use std::rc::Rc;
 
+use contingency_dsl::annotations::category_of;
 use contingency_dsl::ast::{
     AdjustingSchedule, AnnotatedSchedule, Annotation, AnnotationValue, Atomic, AversiveKind,
     AversiveParam, AversiveSchedule, CombinatorParamValue, Compound, CompoundParam, DirRef,
@@ -86,8 +87,8 @@ use contingency_dsl::ast::{
 use contingency_dsl::enums::{Combinator, Distribution, Domain};
 use contingency_dsl::{
     expand_bindings, expr_to_json, parse, tokenize, AnnotationExtension, ApparatusExtension,
-    DslError, MeasurementExtension, SourceSpan, StimulusExtension, SubjectsExtension,
-    TemporalExtension, Token, TokenType,
+    ContextExtension, DslError, MeasurementExtension, SourceSpan, StimulusExtension,
+    SubjectsExtension, TemporalExtension, Token, TokenType,
 };
 use serde_json::{Map, Value};
 
@@ -175,8 +176,9 @@ pub fn spec_from_dsl_str(source: &str) -> Result<Value> {
     to_spec(&expand_bindings(program), 1.0)
 }
 
-/// Reject an annotation that none of the apparatus, measurement, stimulus,
-/// subjects and temporal extensions defines.
+/// Reject an annotation that none of the apparatus, context, measurement,
+/// stimulus, subjects and temporal extensions defines. The full name of an
+/// annotation, such as `@procedure.components`, is known too.
 ///
 /// [`from_dsl_str`] and [`spec_from_dsl_str`] ignore such an annotation, so a
 /// misspelled `@algorithm(seed=...)` leaves the schedule unseeded.
@@ -186,8 +188,9 @@ pub fn spec_from_dsl_str(source: &str) -> Result<Value> {
 /// [`BridgeError::Dsl`] for the first such annotation, and for text that has
 /// no tokens.
 pub fn check_annotations(source: &str) -> Result<()> {
-    let extensions: [&dyn AnnotationExtension; 5] = [
+    let extensions: [&dyn AnnotationExtension; 6] = [
         &ApparatusExtension,
+        &ContextExtension,
         &MeasurementExtension,
         &StimulusExtension,
         &SubjectsExtension,
@@ -198,15 +201,19 @@ pub fn check_annotations(source: &str) -> Result<()> {
         if at.ty != TokenType::At {
             continue;
         }
-        let keyword = tokens.get(i + 1).map_or("", |t| t.value.as_str());
-        // `@components` is newer than the extensions of the parser.
-        if keyword != "components"
-            && !extensions
-                .iter()
-                .any(|e| e.annotation_keywords().contains(&keyword))
-        {
+        let word = |n: usize| tokens.get(i + n).map_or("", |t| t.value.as_str());
+        let full = tokens.get(i + 2).is_some_and(|t| t.ty == TokenType::Dot);
+        let (keyword, name) = if full {
+            (word(3), format!("{}.{}", word(1), word(3)))
+        } else {
+            (word(1), word(1).to_string())
+        };
+        let known = extensions
+            .iter()
+            .any(|e| e.annotation_keywords().contains(&keyword));
+        if !known || (full && category_of(keyword) != Some(word(1))) {
             return Err(DslError::semantic(
-                format!("unknown annotation '@{keyword}'"),
+                format!("unknown annotation '@{name}'"),
                 SourceSpan::new(at.line, at.col),
             )
             .into());
@@ -858,6 +865,10 @@ impl Translator<'_> {
                     ),
                 ],
             )),
+            ScheduleExpr::ExtensionCall(call) => Err(config(format!(
+                "{}.{} is a schedule of an imported module, which the engine does not run",
+                call.module, call.name
+            ))),
             ScheduleExpr::Respondent(_) | ScheduleExpr::RespondentExtension(_) => {
                 Err(config("a respondent expression is not a schedule"))
             }
