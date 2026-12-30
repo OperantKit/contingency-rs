@@ -431,12 +431,9 @@ fn errors_are_told_apart() {
         Err(BridgeError::Unrepresentable(_))
     ));
     for source in [
-        // FR cannot be held, and the engine has no reinforcement delay or
-        // blackout.
+        // FR cannot be held, and the engine has no reinforcement delay.
         "FR5 LH2s",
         "RD = 1s\nFR5",
-        "BO = 5s\nMult(FR1, FR2)",
-        "BO = 5s\nAlt(FR3, Mult(FR1, FR2))",
         "@algorithm(\"arithmetic\", seed=1)\nVI30s",
         "GoNoGo(responseWindow=2s, consequence=CRF, ITI=1s, LH=1s)",
         "MTS(comparisons=2, consequence=CRF, ITI=1s, LH=1s) LH2s",
@@ -739,15 +736,19 @@ fn program_declarations_reach_trials_and_punishers() {
     assert_eq!(spec["params"]["false_alarm"]["params"]["cod"], 1.0);
     assert_eq!(spec["params"]["false_alarm"]["params"]["frco"], 3);
 
-    // A BO of its own, even zero, takes a Mult out of the program's BO.
-    assert!(translate("BO = 5s\nMult(FR1, FR2, BO=0s)").is_ok());
-    for source in [
-        "Conc(FR3, FR5, PUNISH(1)=Mult(FR1, FR2))",
-        "GoNoGo(responseWindow=2s, consequence=CRF, ITI=1s, falseAlarm=Mult(FR1, FR2))",
+    for (source, at) in [
+        (
+            "Conc(FR3, FR5, PUNISH(1)=Mult(FR1, FR2))",
+            "/params/punish/c0",
+        ),
+        (
+            "GoNoGo(responseWindow=2s, consequence=CRF, ITI=1s, falseAlarm=Mult(FR1, FR2))",
+            "/params/false_alarm",
+        ),
     ] {
-        assert!(translate(source).is_ok(), "{source}");
-        let result = translate(&format!("BO = 5s\n{source}"));
-        assert!(matches!(result, Err(BridgeError::Config(_))), "{source}");
+        let spec = translate(&format!("BO = 5s\n{source}")).unwrap();
+        let mult = spec.pointer(at).unwrap_or_else(|| panic!("{spec}"));
+        assert_eq!(mult["params"]["blackout"], 5.0, "{source}");
     }
 }
 

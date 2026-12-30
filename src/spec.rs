@@ -422,6 +422,7 @@ struct AlternationParams {
     per_session: Option<u32>,
     finish_delay: bool,
     cancel_unobtained: bool,
+    blackout: Option<f64>,
 }
 
 fn alternation_params(p: &Params<'_>, components: usize) -> Result<AlternationParams> {
@@ -459,6 +460,7 @@ fn alternation_params(p: &Params<'_>, components: usize) -> Result<AlternationPa
         max_in_a_row: p.opt_u32("max_in_a_row")?,
         per_session: p.opt_u32("per_session")?,
         finish_delay: is_second(p, "at_end", ["cut", "finish"])?,
+        blackout: p.opt_f64("blackout")?,
         cancel_unobtained: is_second(p, "unobtained", ["keep", "cancel"])?,
     })
 }
@@ -504,6 +506,9 @@ fn build_multiple(p: &Params<'_>) -> Result<Multiple> {
     if params.cancel_unobtained {
         mult = mult.with_unobtained_cancelled()?;
     }
+    if let Some(duration) = params.blackout {
+        mult = mult.with_blackout(duration)?;
+    }
     Ok(mult)
 }
 
@@ -530,6 +535,9 @@ fn build_mixed(p: &Params<'_>) -> Result<Mixed> {
     }
     if params.cancel_unobtained {
         mixed = mixed.with_unobtained_cancelled()?;
+    }
+    if let Some(duration) = params.blackout {
+        mixed = mixed.with_blackout(duration)?;
     }
     Ok(mixed)
 }

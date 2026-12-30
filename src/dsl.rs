@@ -35,14 +35,15 @@
 //!   `reinforcer_duration`: the time of the reinforcers is not part of
 //!   `duration` or of the intervals. The nearest `@reinforcer` decides for
 //!   each component. Without `@components`, `clock_resume` is ignored.
-//! * `LH`, `COD` and `FRCO` declared before the schedule are written into
-//!   the spec as if they were written on the schedule. `RD = 0s` and
-//!   `BO = 0s` are dropped.
+//! * `BO` of a `Mult` or `Mix` is written as `blackout`; `BO = 0s` is the
+//!   same as none and is left out.
+//! * `LH`, `COD`, `FRCO` and `BO` declared before the schedule are written
+//!   into the spec as if they were written on the schedule. `RD = 0s` is
+//!   dropped.
 //!
 //! # What has no spec form
 //!
-//! These return [`BridgeError::Unrepresentable`]: `Mult` / `Mix` with `BO`
-//! greater than zero, `at_end="finish"` with a `@reinforcer(duration=)` that
+//! These return [`BridgeError::Unrepresentable`]: `at_end="finish"` with a `@reinforcer(duration=)` that
 //! does not stop the clock, `per_session` or `clock_resume="post_consumption"` with
 //! `@components` on a `Mult` / `Mix` that is not the whole schedule, `Overlay` with a `target` other than `all` /
 //! `changeover`, any other combinator parameter the spec has no key for,
@@ -238,7 +239,6 @@ pub fn to_spec(program: &Program, time_unit_seconds: f64) -> Result<Value> {
     let ProgramSchedule::Operant(schedule) = &program.schedule else {
         return Err(config("the program has no operant schedule"));
     };
-    check_program_blackout(program, schedule)?;
     let schedule = apply_program_decls(program, schedule.clone())?;
     let scope = algorithm_scope(&program.program_annotations, None)?;
     let components = Components::new(&program.program_annotations, &schedule);
@@ -561,37 +561,7 @@ fn fleshler_hoffman(kind: &str, scope: Option<&Scope>) -> Result<(Value, Value)>
 // Program-level declarations
 // -----------------------------------------------------------------------------
 
-/// Reject a program-level `BO` greater than zero that would apply to a
-/// `Mult` / `Mix` without its own `BO`.
-fn check_program_blackout(program: &Program, schedule: &ScheduleExpr) -> Result<()> {
-    let has_blackout = program
-        .param_decls
-        .iter()
-        .any(|d| d.name == "BO" && d.value != 0.0);
-    if has_blackout && contains_blackout_combinator(schedule)? {
-        return Err(config(
-            "program-level BO declaration: the engine has no blackout between components",
-        ));
-    }
-    Ok(())
-}
-
-fn contains_blackout_combinator(expr: &ScheduleExpr) -> Result<bool> {
-    if let ScheduleExpr::Compound(c) = expr {
-        let own_bo = c.params.as_ref().is_some_and(|p| p.contains_key("BO"));
-        if matches!(c.combinator, Combinator::Mult | Combinator::Mix) && !own_bo {
-            return Ok(true);
-        }
-    }
-    let mut found = false;
-    map_children(expr.clone(), &mut |child| {
-        found = found || contains_blackout_combinator(&child)?;
-        Ok(child)
-    })?;
-    Ok(found)
-}
-
-/// The program's schedule with `LH`, `COD` and `FRCO` written into it.
+/// The program's schedule with `LH`, `COD`, `FRCO` and `BO` written into it.
 fn apply_program_decls(program: &Program, mut schedule: ScheduleExpr) -> Result<ScheduleExpr> {
     for decl in &program.param_decls {
         match decl.name.as_str() {
@@ -609,7 +579,15 @@ fn apply_program_decls(program: &Program, mut schedule: ScheduleExpr) -> Result<
                     value: decl.value,
                     time_unit: decl.time_unit.clone(),
                 };
-                schedule = apply_conc_param(schedule, &decl.name, &value)?;
+                schedule = apply_param(schedule, &[Combinator::Conc], &decl.name, &value)?;
+            }
+            "BO" => {
+                let value = CompoundParam {
+                    value: decl.value,
+                    time_unit: decl.time_unit.clone(),
+                };
+                let alternating = [Combinator::Mult, Combinator::Mix];
+                schedule = apply_param(schedule, &alternating, "BO", &value)?;
             }
             "RD" if decl.value != 0.0 => {
                 return Err(config(
@@ -617,7 +595,7 @@ fn apply_program_decls(program: &Program, mut schedule: ScheduleExpr) -> Result<
                      (write the delay into the schedule, e.g. Tand(S, FT d))",
                 ));
             }
-            "RD" | "BO" => {}
+            "RD" => {}
             other => {
                 return Err(config(format!(
                     "unknown program-level parameter declaration: {other:?}"
@@ -678,10 +656,17 @@ fn apply_lh(expr: ScheduleExpr, hold: f64, unit: Option<&str>) -> ScheduleExpr {
 
 /// Set `name` on every `Conc` that does not set it, however deeply nested.
 /// On directional COD entries with no base, the value becomes the base.
-fn apply_conc_param(expr: ScheduleExpr, name: &str, value: &CompoundParam) -> Result<ScheduleExpr> {
-    let mut expr = map_children(expr, &mut |child| apply_conc_param(child, name, value))?;
+fn apply_param(
+    expr: ScheduleExpr,
+    combinators: &[Combinator],
+    name: &str,
+    value: &CompoundParam,
+) -> Result<ScheduleExpr> {
+    let mut expr = map_children(expr, &mut |child| {
+        apply_param(child, combinators, name, value)
+    })?;
     if let ScheduleExpr::Compound(c) = &mut expr {
-        if c.combinator == Combinator::Conc {
+        if combinators.contains(&c.combinator) {
             match c
                 .params
                 .get_or_insert_with(BTreeMap::new)
@@ -958,18 +943,13 @@ impl Translator<'_> {
             Combinator::Conc => &["COD", "FRCO", "PUNISH"],
             Combinator::Overlay => &["target"],
             Combinator::Interpolate | Combinator::Interp => &["count", "onset"],
+            Combinator::Mult | Combinator::Mix => &["BO"],
             _ => &[],
         };
-        // BO = 0 on Mult / Mix means no blackout, the same as omitting it.
-        let zero_blackout = |key: &str, value: &CombinatorParamValue| {
-            key == "BO"
-                && matches!(c.combinator, Combinator::Mult | Combinator::Mix)
-                && matches!(value, CombinatorParamValue::Scalar(p) if p.value == 0.0)
-        };
         let unsupported: Vec<&str> = params
-            .iter()
-            .filter(|(key, value)| !allowed.contains(&key.as_str()) && !zero_blackout(key, value))
-            .map(|(key, _)| key.as_str())
+            .keys()
+            .map(String::as_str)
+            .filter(|key| !allowed.contains(key))
             .collect();
         if !unsupported.is_empty() {
             return Err(unrepresentable(format!(
@@ -1028,6 +1008,19 @@ impl Translator<'_> {
                         };
                     }
                 }
+                // BO = 0 means no blackout, the same as omitting it.
+                let blackout = match params.get("BO") {
+                    None => Value::Null,
+                    Some(CombinatorParamValue::Scalar(p)) if p.value == 0.0 => Value::Null,
+                    Some(CombinatorParamValue::Scalar(p)) if p.value > 0.0 => {
+                        self.time(p.value, p.time_unit.as_deref())?
+                    }
+                    Some(other) => {
+                        return Err(config(format!(
+                            "{name} BO must be a time >= 0, got {other:?}"
+                        )))
+                    }
+                };
                 Ok(spec(
                     if c.combinator == Combinator::Mult {
                         "Multiple"
@@ -1045,6 +1038,7 @@ impl Translator<'_> {
                         ("at_end", at_end),
                         ("unobtained", unobtained),
                         ("reinforcer_duration", reinforcers),
+                        ("blackout", blackout),
                     ],
                 ))
             }

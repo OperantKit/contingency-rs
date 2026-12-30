@@ -147,6 +147,18 @@ impl Mixed {
         Ok(self)
     }
 
+    /// Separate the components by a blackout of `duration`, as
+    /// [`Multiple::with_blackout`](super::Multiple::with_blackout) does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] unless `duration` is finite
+    /// and not negative.
+    pub fn with_blackout(mut self, duration: f64) -> Result<Self> {
+        self.alternation.set_blackout(duration)?;
+        Ok(self)
+    }
+
     /// Stop the clocks of the schedule for `duration` after each
     /// reinforcer it delivers, as
     /// [`Multiple::with_reinforcer_duration`](super::Multiple::with_reinforcer_duration)
@@ -209,6 +221,11 @@ impl Mixed {
     /// of a presentation.
     pub fn cancels_unobtained(&self) -> bool {
         self.alternation.cancels_unobtained()
+    }
+
+    /// How long the blackout between two components lasts, if there is one.
+    pub fn blackout(&self) -> Option<f64> {
+        self.alternation.blackout()
     }
 
     /// How long the clocks stop after a reinforcer of each component, if

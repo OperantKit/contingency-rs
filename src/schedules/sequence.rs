@@ -63,6 +63,22 @@
 //! Behavior*, 5(4 Suppl), 543-597.
 //! <https://doi.org/10.1901/jeab.1962.5-s543>
 //!
+//! Lattal, K. A. (1972). Response-reinforcer independence and conventional
+//! extinction after fixed-interval and variable-interval schedules. *Journal
+//! of the Experimental Analysis of Behavior*, 18(1), 133-140.
+//! <https://doi.org/10.1901/jeab.1972.18-133>
+//!
+//! Pinkston, J. W., & Foss, E. K. (2018). The role of response force on the
+//! persistence and structure of behavior during extinction. *Journal of the
+//! Experimental Analysis of Behavior*, 109(1), 194-209.
+//! <https://doi.org/10.1002/jeab.306>
+//!
+//! Podlesnik, C. A., Jimenez-Gomez, C., Ward, R. D., & Shahan, T. A. (2006).
+//! Resistance to change of responding maintained by unsignaled delays to
+//! reinforcement: A response-bout analysis. *Journal of the Experimental
+//! Analysis of Behavior*, 85(3), 329-347.
+//! <https://doi.org/10.1901/jeab.2006.47-05>
+//!
 //! Reynolds, G. S. (1961). Behavioral contrast. *Journal of the
 //! Experimental Analysis of Behavior*, 4(1), 57-71.
 //! <https://doi.org/10.1901/jeab.1961.4-57>
@@ -206,6 +222,12 @@ impl ComponentClocks {
         self.unused[index] = true;
     }
 
+    /// `time` that these clocks leave out passes: the last reinforcer is
+    /// longer ago.
+    fn leave_out(&mut self, time: f64) {
+        self.last_reinforcer = self.last_reinforcer.map(|t| t - time);
+    }
+
     /// The compound delivers a reinforcer at `now`.
     pub(crate) fn deliver(&mut self, now: f64) {
         self.last_reinforcer = Some(now);
@@ -323,7 +345,8 @@ pub(crate) struct Alternation {
     order: ComponentOrder,
     /// Every component has been presented as often as the session asks.
     finished: bool,
-    /// Stop every clock while a reinforcer is presented.
+    /// Stop every clock while a reinforcer is presented and during a
+    /// blackout.
     presentation: Option<Presentation>,
     /// Keep a component whose time is over until the reinforcer of a
     /// delay in progress.
@@ -496,6 +519,28 @@ impl Multiple {
         Ok(self)
     }
 
+    /// Separate the components by a blackout of `duration`: it begins when
+    /// a presentation ends (after the reinforcer, if that is left out with
+    /// [`Multiple::with_reinforcer_duration`]) and delays the next one. A
+    /// component that follows itself is separated from itself too. There is
+    /// none before the first presentation and after the last one of
+    /// [`Multiple::with_per_session`]. 0 is the same as no blackout.
+    ///
+    /// During the blackout no component is in force: a response is not
+    /// passed on, every clock stands still, and `meta` has `blackout`
+    /// instead of `current_component`. Pinkston and Foss (2018): "At the
+    /// end of a component, the VI timer was stopped and a 10-s blackout was
+    /// interposed between components."
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] unless `duration` is finite
+    /// and not negative.
+    pub fn with_blackout(mut self, duration: f64) -> Result<Self> {
+        self.alternation.set_blackout(duration)?;
+        Ok(self)
+    }
+
     /// Stop the clocks of the schedule for `duration` after each
     /// reinforcer it delivers: the periods of
     /// [`Multiple::with_component_duration`] and the clocks of the
@@ -584,28 +629,46 @@ impl Multiple {
     pub fn cancels_unobtained(&self) -> bool {
         self.alternation.cancels_unobtained()
     }
+
+    /// How long the blackout between two components lasts, if there is one.
+    pub fn blackout(&self) -> Option<f64> {
+        self.alternation.blackout()
+    }
 }
 
 /// The clock of an [`Alternation`] that leaves out the time during which a
-/// reinforcer is presented.
+/// reinforcer is presented, and the blackouts between the components.
 #[derive(Debug, Clone)]
 struct Presentation {
+    /// Whether the reinforcers are left out; otherwise `durations` are 0.
+    reinforcers: bool,
     /// How long a reinforcer of each component lasts.
     durations: Vec<f64>,
     /// Reinforcers delivered by each component.
     delivered: Vec<u64>,
     /// Time left out besides the reinforcers counted in `delivered`.
     other: f64,
-    /// When the reinforcer presented last is over.
+    /// How long a blackout lasts; 0 for none.
+    blackout: f64,
+    /// Blackouts that have begun.
+    blackouts: u64,
+    /// The last blackout: when it began, and the component before it.
+    dark: Option<(f64, usize)>,
+    /// When the reinforcer presented last, or the blackout after it, is
+    /// over.
     until: f64,
 }
 
 impl Presentation {
-    fn new(durations: Vec<f64>) -> Self {
+    fn new(n: usize) -> Self {
         Self {
-            delivered: vec![0; durations.len()],
-            durations,
+            reinforcers: false,
+            delivered: vec![0; n],
+            durations: vec![0.0; n],
             other: 0.0,
+            blackout: 0.0,
+            blackouts: 0,
+            dark: None,
             until: f64::NEG_INFINITY,
         }
     }
@@ -619,10 +682,11 @@ impl Presentation {
             .zip(&self.durations)
             .map(|(&n, d)| n as f64 * d)
             .sum();
-        counted + self.other
+        counted + self.blackouts as f64 * self.blackout + self.other
     }
 
-    /// Whether a reinforcer is presented at `now`.
+    /// Whether a reinforcer is presented, or a blackout is in effect, at
+    /// `now`.
     fn is_on(&self, now: f64) -> bool {
         now + TIME_TOL < self.until
     }
@@ -637,18 +701,46 @@ impl Presentation {
     fn deliver(&mut self, index: usize, now: f64) {
         self.delivered[index] += 1;
         self.until = now + self.durations[index];
+        self.dark = None;
+    }
+
+    /// A blackout follows the component at `index`, which ends at `clock`
+    /// on this clock.
+    fn darken(&mut self, index: usize, clock: f64) {
+        let begins = clock + self.left_out();
+        self.blackouts += 1;
+        self.until = begins + self.blackout;
+        self.dark = Some((begins, index));
+    }
+
+    /// Whether a blackout is in effect at `now`, given that
+    /// [`Presentation::is_on`].
+    fn is_dark(&self, now: f64) -> bool {
+        self.dark
+            .is_some_and(|(begins, _)| now + TIME_TOL >= begins)
     }
 
     /// Stop this clock from `now` for `rest`, in place of what was left
     /// of a reinforcer.
     fn hold(&mut self, now: f64, rest: f64) {
         let clock = self.clock(now);
+        // A blackout that was interrupted goes on.
+        let rest = if self.is_dark(now) {
+            rest.max(self.until - now)
+        } else {
+            rest
+        };
         self.until = now + rest;
         self.other += self.clock(now) - clock;
     }
 
     fn reset(&mut self) {
-        *self = Self::new(core::mem::take(&mut self.durations));
+        *self = Self {
+            reinforcers: self.reinforcers,
+            durations: core::mem::take(&mut self.durations),
+            blackout: self.blackout,
+            ..Self::new(self.delivered.len())
+        };
     }
 }
 
@@ -757,8 +849,34 @@ impl Alternation {
                 "reinforcer_duration must be finite and >= 0, got {bad}"
             )));
         }
-        self.presentation = Some(Presentation::new(durations));
+        let presentation = self.presentation_mut();
+        presentation.reinforcers = true;
+        presentation.durations = durations;
         Ok(())
+    }
+
+    /// See [`Multiple::with_blackout`].
+    pub(crate) fn set_blackout(&mut self, duration: f64) -> Result<()> {
+        if !(duration.is_finite() && duration >= 0.0) {
+            return Err(ContingencyError::Config(format!(
+                "blackout must be finite and >= 0, got {duration}"
+            )));
+        }
+        if duration > 0.0 {
+            self.presentation_mut().blackout = duration;
+        }
+        Ok(())
+    }
+
+    fn presentation_mut(&mut self) -> &mut Presentation {
+        let n = self.components.len();
+        self.presentation
+            .get_or_insert_with(|| Presentation::new(n))
+    }
+
+    pub(crate) fn blackout(&self) -> Option<f64> {
+        let blackout = self.presentation.as_ref()?.blackout;
+        (blackout > 0.0).then_some(blackout)
     }
 
     pub(crate) fn component_duration(&self) -> Option<f64> {
@@ -790,7 +908,10 @@ impl Alternation {
     }
 
     pub(crate) fn reinforcer_durations(&self) -> Option<&[f64]> {
-        self.presentation.as_ref().map(|p| p.durations.as_slice())
+        self.presentation
+            .as_ref()
+            .filter(|p| p.reinforcers)
+            .map(|p| p.durations.as_slice())
     }
 
     pub(crate) fn debug_fields(&self, out: &mut fmt::DebugStruct<'_, '_>) {
@@ -803,7 +924,8 @@ impl Alternation {
             .field("per_session", &self.per_session())
             .field("finish_delay", &self.finish_delay)
             .field("cancel_unobtained", &self.cancel_unobtained)
-            .field("reinforcer_durations", &self.reinforcer_durations());
+            .field("reinforcer_durations", &self.reinforcer_durations())
+            .field("blackout", &self.blackout());
     }
 
     /// Make `index` the active component, stopping the leaving
@@ -829,30 +951,57 @@ impl Alternation {
                 .cancel_set_up(index, self.components[index].as_mut(), now);
         }
         match self.order.next(self.active_index) {
-            Some(next) => self.enter(next, now),
+            Some(next) => {
+                if let Some(blackout) = self.blackout() {
+                    let index = self.active_index;
+                    self.presentation_mut().darken(index, now);
+                    self.clocks.leave_out(blackout);
+                }
+                self.enter(next, now);
+            }
             None => self.finished = true,
         }
     }
 
-    /// Make every period that has ended by `now` take effect, each at
-    /// its own end time. The ends are `period_origin + k * duration`,
-    /// computed afresh each time so that rounding does not accumulate.
-    fn change_by_time(&mut self, now: f64) {
+    /// If a period has ended by `now`, make the first one that has take
+    /// effect, at its own end time. The ends are `period_origin + k *
+    /// duration`, computed afresh each time so that rounding does not
+    /// accumulate.
+    fn change_by_time(&mut self, now: f64) -> bool {
         let Some(duration) = self.component_duration else {
-            return;
+            return false;
         };
-        if let Some(end) = self.kept_until.take() {
+        let end = if let Some(end) = self.kept_until.take() {
             self.period_origin = end;
             self.periods_ended = 0;
-            self.end_presentation(end);
-        }
-        while !self.finished {
-            let end = self.period_origin + (self.periods_ended + 1) as f64 * duration;
-            if now + TIME_TOL < end || self.waits_for_reinforcer() {
-                return;
+            end
+        } else {
+            if !self.is_over(now) || self.waits_for_reinforcer() {
+                return false;
             }
             self.periods_ended += 1;
-            self.end_presentation(end);
+            self.period_origin + self.periods_ended as f64 * duration
+        };
+        self.end_presentation(end);
+        true
+    }
+
+    /// What holds instead of a component at `now`: the presentation of a
+    /// reinforcer, a blackout, or the end of the session.
+    fn stopped(&self, now: f64) -> Option<(Option<usize>, Outcome)> {
+        let say = |key: &str| {
+            let mut out = Outcome::empty();
+            out.meta.insert(key.to_string(), MetaValue::Bool(true));
+            (None, out)
+        };
+        match self.presentation.as_ref().filter(|p| p.is_on(now)) {
+            Some(p) if p.is_dark(now) => Some(say("blackout")),
+            // The next component may be the active one already.
+            Some(p) => {
+                let index = p.dark.map_or(self.active_index, |(_, before)| before);
+                Some((Some(index), Outcome::empty()))
+            }
+            None => self.finished.then(|| say("finished")),
         }
     }
 
@@ -878,17 +1027,16 @@ impl Alternation {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
         self.last_now = Some(now);
-        if self.presentation.as_ref().is_some_and(|p| p.is_on(now)) {
-            return Ok((Some(self.active_index), Outcome::empty()));
-        }
-        let clock = self.clock(now);
-        self.change_by_time(clock);
-        if self.finished {
-            let mut over = Outcome::empty();
-            over.meta
-                .insert("finished".to_string(), MetaValue::Bool(true));
-            return Ok((None, over));
-        }
+        // Each change can begin a blackout, which moves the later ones.
+        let clock = loop {
+            if let Some(stopped) = self.stopped(now) {
+                return Ok(stopped);
+            }
+            let clock = self.clock(now);
+            if !self.change_by_time(clock) {
+                break clock;
+            }
+        };
 
         let index = self.active_index;
         let mut inner = self
@@ -959,6 +1107,9 @@ impl Alternation {
                 "reinforcer_duration".to_string(),
                 MetaValue::FloatList(durations.to_vec()),
             );
+        }
+        if let Some(blackout) = self.blackout() {
+            state.insert("blackout".to_string(), MetaValue::Float(blackout));
         }
         state
     }

@@ -70,6 +70,69 @@ fn a_delay_in_progress_is_finished() {
     assert_eq!(every_second(text, 20), (vec![8], vec![0, 10, 16]));
 }
 
+/// Podlesnik et al. (2006): 60-s components separated by 20 s, in a random
+/// order with the same one no more than twice in a row, 12 of each; a
+/// component is held until the food of a delay in progress is over, the
+/// food is left out of its time, and what was not obtained is kept.
+#[test]
+fn the_multiple_schedule_of_podlesnik_et_al() {
+    let text = "@algorithm(\"fleshler-hoffman\", n=13, seed=1)\n\
+        @reinforcer(\"food\", duration=2-s, clock_resume=\"post_consumption\")\n\
+        Mult(VI 60-s, Tand(VI 59.5-s, FT 0.5-s), Tand(VI 57-s, FT 3-s), BO=20-s)\n\
+          @components(duration=60-s, order=\"random\", max_in_a_row=2, per_session=12,\n\
+                      at_end=\"finish\", unobtained=\"keep\")";
+    let mut s = from_dsl_str(text).unwrap();
+    // (component, length without food, reinforcers) of each presentation.
+    let mut presented: Vec<(String, f64, u32)> = Vec::new();
+    let mut dark = 0.0;
+    let mut before = None;
+    let mut over = false;
+    let step = 0.1;
+    for i in 0..60_000 {
+        let t = f64::from(i) * step;
+        let out = s.step(t, Some(&ResponseEvent::new(t))).unwrap();
+        let now = match out.meta.get("current_component") {
+            Some(MetaValue::Str(name)) => Some(name.clone()),
+            _ => None,
+        };
+        over = out.meta.contains_key("finished");
+        if over {
+            break;
+        }
+        match &now {
+            None => dark += step,
+            Some(name) => {
+                if before.as_ref() != now.as_ref() {
+                    presented.push((name.clone(), 0.0, 0));
+                }
+                let last = presented.last_mut().unwrap();
+                last.1 += step;
+                if out.reinforced {
+                    last.1 -= 2.0;
+                    last.2 += 1;
+                }
+            }
+        }
+        before = now;
+    }
+    assert!(over);
+    assert_eq!(presented.len(), 36);
+    for name in ["s0", "s1", "s2"] {
+        assert_eq!(presented.iter().filter(|p| p.0 == name).count(), 12);
+    }
+    assert!(presented
+        .windows(3)
+        .all(|w| w[0].0 != w[1].0 || w[1].0 != w[2].0));
+    assert!((dark - 35.0 * 20.0).abs() < 0.2 * 35.0, "{dark}");
+    for (name, length, _) in &presented {
+        // Only a delay, of 3 s at most, makes a component longer.
+        let longest = if name == "s2" { 63.2 } else { 60.7 };
+        assert!(*length > 59.8 && *length < longest, "{name} {length}");
+    }
+    assert!(presented.iter().any(|p| p.0 == "s2" && p.1 > 60.3));
+    assert!(presented.iter().map(|p| p.2).sum::<u32>() > 25);
+}
+
 #[test]
 fn malformed_annotations_are_errors() {
     let food = "@reinforcer(\"food\", clock_resume=\"post_consumption\")";
@@ -87,6 +150,7 @@ fn malformed_annotations_are_errors() {
         "Mult(FR 2, FR 3) @components(per_session=\"all\")".to_string(),
         "Mult(FR 2, FR 3) @components(at_end=\"wait\")".to_string(),
         "Mult(FR 2, FR 3) @components(unobtained=1)".to_string(),
+        "Mult(FR 2, FR 3, BO=-5-s)".to_string(),
         "Mult(FR 2, FR 3) @components(order=\"fixed\") @components(duration=5-s)".to_string(),
         "@components(order=\"fixed\")\nMult(FR 2, FR 3) @components(duration=5-s)".to_string(),
         "FI 5-s @components(duration=60-s)".to_string(),

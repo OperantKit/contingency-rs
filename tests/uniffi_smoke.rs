@@ -277,7 +277,7 @@ fn from_dsl_reports_rejected_text_as_config() {
         "",
         "Conc(FR, VI)",
         "FR 0",
-        "Mult(FR 1, FR 2, BO=5-s)",
+        "Conc(FR 1, FR 2, BO=5-s)",
         &deep,
     ] {
         match UniffiSchedule::from_dsl(bad.into()) {
