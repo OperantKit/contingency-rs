@@ -59,8 +59,13 @@ fn step(now, event):
   the preceding reinforcement", Ferster & Skinner, 1957, 第 2 章)。VI と
   RI は系列の次の間隔を取る。自身が強化したコンポーネントは、その step で
   引き済みなので、もう 1 つは引かない。
+- VR は系列の次の比率を取り、強化から数える ("a random series of ratios",
+  第 2 章)。RR は抽選を続ける。
+- VT・RT は系列の次の間隔を取り、次の step から計る。
+- 累進比率: 自身の強化で要求数が 1 段上がり、相手のコンポーネントの強化では
+  変わらない。どちらでも反応は強化から数え直す。
 - 複合スケジュール (一覧は [プロトコル](../protocol.md)): 構築直後の状態に
-  戻り、中の FI・VI・RI には同じことをする。`Multiple`・`Mixed`・`Chained`・
+  戻り、中の成分には同じことをする。`Multiple`・`Mixed`・`Chained`・
   `Tandem` は最初のコンポーネントに戻り、その時計は `now` から進む。
 - ほかのスケジュール: `reset()`。
 

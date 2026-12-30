@@ -112,7 +112,9 @@ class Schedule(Protocol):
 `SecondOrder` が単位の完了のときに単位へ呼ぶ。FI・VI・RI・LimitedHold は
 間隔を `now` から計る。`reinforced` (最後の step で自分が強化した、または
 構築・reset・restart の後に step されていない) なら引き済みの間隔を、そうでなければ次の間隔を
-使う。`Alternative`・`Conjunctive`・`Concurrent`・`Multiple`・`Mixed`・
+使う。VR・VT・RT も同じ決まりで系列を続け、RR は抽選を続ける。VT と RT は
+間隔を次の step から計る。累進比率は、自身の強化でだけ上がる要求数を保ち、
+`now` から数え直す。`Alternative`・`Conjunctive`・`Concurrent`・`Multiple`・`Mixed`・
 `Chained`・`Tandem`・`SecondOrder`・`Overlay`・`Interpolate`・`Timeout`・
 `ResponseCost` は構築直後の状態に戻り、自分の成分へ渡す。ほかのスケジュール
 は reset される。

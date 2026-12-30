@@ -293,6 +293,17 @@ impl Schedule for VT {
     fn activate(&mut self, now: f64, _since_reinforcer: Option<f64>) {
         self.anchor.get_or_insert(now);
     }
+
+    /// Time the next interval of the series from the next step. After
+    /// its own reinforcer (`reinforced`) that interval has already been
+    /// taken.
+    fn restart(&mut self, _now: f64, reinforced: bool) {
+        if !reinforced {
+            self.advance_requirement();
+        }
+        self.anchor = None;
+        self.last_now = None;
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -401,6 +412,16 @@ impl Schedule for RT {
     /// The first interval begins at `now`; one that has begun goes on.
     fn activate(&mut self, now: f64, _since_reinforcer: Option<f64>) {
         self.anchor.get_or_insert(now);
+    }
+
+    /// Time the next interval drawn from the next step. After its own
+    /// reinforcer (`reinforced`) that interval has already been drawn.
+    fn restart(&mut self, _now: f64, reinforced: bool) {
+        if !reinforced {
+            self.required = Self::draw_interval(&mut self.current_rng, self.mean);
+        }
+        self.anchor = None;
+        self.last_now = None;
     }
 }
 

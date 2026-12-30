@@ -266,6 +266,16 @@ impl Schedule for VR {
         self.last_now = None;
         self.reload_sequence();
     }
+
+    /// Count the next ratio of the series from the reinforcer. After its
+    /// own reinforcer (`reinforced`) that ratio has already been taken.
+    fn restart(&mut self, _now: f64, reinforced: bool) {
+        if !reinforced {
+            self.advance_requirement();
+        }
+        self.count = 0;
+        self.last_now = None;
+    }
 }
 
 /// Random-Ratio schedule: each response reinforced with probability `p`.
@@ -347,6 +357,11 @@ impl Schedule for RR {
 
     fn reset(&mut self) {
         self.rng = self.initial_rng.clone();
+        self.last_now = None;
+    }
+
+    /// Go on with the draws: each response is an independent draw.
+    fn restart(&mut self, _now: f64, _reinforced: bool) {
         self.last_now = None;
     }
 }

@@ -20,8 +20,10 @@
 //! step. In that case both start their next cycle
 //! ([`Schedule::restart`]): interval components (FI, VI, RI, with or
 //! without a limited hold), also inside a component that is itself a
-//! compound, time their next interval from the reinforcer, and every
-//! other schedule returns to its post-construction state.
+//! compound, time their next interval from the reinforcer, VR, RR, VT
+//! and RT go on with their series, a progressive ratio keeps the
+//! requirement it has reached, and every other schedule returns to
+//! its post-construction state.
 //!
 //! # References
 //!

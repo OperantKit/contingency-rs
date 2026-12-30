@@ -43,9 +43,13 @@
 //! their next interval from the reinforcer, whichever component
 //! delivered it: a fixed interval is "measured from the preceding
 //! reinforcement" (Ferster & Skinner, 1957, chapter 2). VI and RI take
-//! the next interval of their series. The same holds for interval
-//! schedules inside a component that is itself a compound. Every other
-//! schedule returns to its post-construction state.
+//! the next interval of their series. VR takes the next ratio of its
+//! series, RR goes on with its draws, and VT and RT take their next
+//! interval and time it from the next step. A progressive ratio, whose
+//! requirement only its own reinforcers raise, counts its current
+//! requirement from the reinforcer. The same holds inside a
+//! component that is itself a compound. Every other schedule returns to
+//! its post-construction state.
 //!
 //! An external [`Schedule::reset`] call returns both components to their
 //! post-construction state and clears the Alternative's own

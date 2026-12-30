@@ -309,6 +309,14 @@ impl Schedule for ProgressiveRatio {
         self.current_requirement = self.step_fn.at(0);
         self.last_now = None;
     }
+
+    /// Count the current requirement again from the reinforcer. The
+    /// requirement goes up with this schedule's own reinforcers only,
+    /// so after a reinforcer of another component it stays.
+    fn restart(&mut self, _now: f64, _reinforced: bool) {
+        self.counter = 0;
+        self.last_now = None;
+    }
 }
 
 // ---------------------------------------------------------------------------

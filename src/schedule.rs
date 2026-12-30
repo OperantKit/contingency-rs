@@ -56,7 +56,11 @@ pub trait Schedule: Send {
     /// [`crate::schedules::LimitedHold`] time an interval from `now`
     /// instead, because `reset` would put its start back at time 0 while
     /// the clock goes on: the interval already drawn if `reinforced`,
-    /// the next one otherwise. The compounds (Alternative, Conjunctive,
+    /// the next one otherwise. VR, VT and RT go on with their series in
+    /// the same way and RR goes on with its draws; VT and RT time the
+    /// interval from the next step. A progressive ratio keeps its
+    /// requirement, which only its own reinforcers raise, and counts it
+    /// from the reinforcer. The compounds (Alternative, Conjunctive,
     /// Concurrent, Multiple, Mixed, Chained, Tandem, SecondOrder,
     /// Overlay, Interpolate, Timeout, ResponseCost) return to their
     /// post-construction state and pass the call on to their components.
