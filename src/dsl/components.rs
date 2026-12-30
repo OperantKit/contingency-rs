@@ -389,6 +389,10 @@ fn count(annotation: &Annotation, key: &str) -> Result<Option<u32>> {
         AnnotationValue::Int(i) | AnnotationValue::Json(JsonValue::Int(i)) => {
             u32::try_from(*i).ok().filter(|n| *n >= 1)
         }
+        // `2.0` is 2.
+        AnnotationValue::Float(x) | AnnotationValue::Json(JsonValue::Float(x)) => {
+            (x.fract() == 0.0 && *x >= 1.0 && *x <= f64::from(u32::MAX)).then_some(*x as u32)
+        }
         _ => None,
     };
     n.map(Some).ok_or_else(|| {

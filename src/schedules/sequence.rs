@@ -351,7 +351,7 @@ pub(crate) struct Alternation {
     /// Keep a component whose time is over until the reinforcer of a
     /// delay in progress.
     finish_delay: bool,
-    /// The reinforcer that a component was kept for came at this time.
+    /// The delay that a component was kept for was over at this time.
     kept_until: Option<f64>,
     /// Cancel at the end of a presentation what was set up and not
     /// obtained.
@@ -720,17 +720,24 @@ impl Presentation {
             .is_some_and(|(begins, _)| now + TIME_TOL >= begins)
     }
 
-    /// Stop this clock from `now` for `rest`, in place of what was left
-    /// of a reinforcer.
-    fn hold(&mut self, now: f64, rest: f64) {
+    /// What is left at `now` of a reinforcer, and of the blackout after it.
+    fn left(&self, now: f64) -> (f64, f64) {
+        if !self.is_on(now) {
+            return (0.0, 0.0);
+        }
+        let dark_from = self.dark.map_or(self.until, |(begins, _)| begins.max(now));
+        (dark_from - now, self.until - dark_from)
+    }
+
+    /// Stop this clock from `now` for a reinforcer of `rest` and then a
+    /// blackout of `dark`, in place of what was left of both.
+    fn hold(&mut self, now: f64, rest: f64, dark: f64) {
         let clock = self.clock(now);
-        // A blackout that was interrupted goes on.
-        let rest = if self.is_dark(now) {
-            rest.max(self.until - now)
-        } else {
-            rest
-        };
-        self.until = now + rest;
+        self.dark = self
+            .dark
+            .filter(|_| dark > 0.0)
+            .map(|(_, before)| (now + rest, before));
+        self.until = now + rest + dark;
         self.other += self.clock(now) - clock;
     }
 
@@ -1026,6 +1033,11 @@ impl Alternation {
     ) -> Result<(Option<usize>, Outcome)> {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
+        if now == f64::INFINITY && self.component_duration.is_some() {
+            return Err(ContingencyError::State(
+                "components that change by time need a finite now".to_string(),
+            ));
+        }
         self.last_now = Some(now);
         // Each change can begin a blackout, which moves the later ones.
         let clock = loop {
@@ -1057,13 +1069,15 @@ impl Alternation {
             self.clocks.deliver(clock - presented);
             if self.component_duration.is_none() {
                 self.end_presentation(clock);
-            } else if self.is_over(clock) && !self.waits_for_reinforcer() {
-                // The component was kept for this reinforcer. It stays in
-                // force while the reinforcer is presented.
-                self.kept_until = Some(clock);
             }
         } else {
             inner.reinforcer = None;
+        }
+        if self.is_over(clock) && !self.waits_for_reinforcer() {
+            // The component was kept for a delay, which is over now. It
+            // stays in force while the reinforcer is presented. There is
+            // none if a changeover delay holds it for a response.
+            self.kept_until = Some(clock);
         }
         Ok((Some(index), inner))
     }
@@ -1139,10 +1153,13 @@ impl Alternation {
         self.kept_until = None;
         self.last_now = None;
         if let Some(p) = self.presentation.as_mut() {
-            // A reinforcer this schedule has just delivered goes on.
-            if !p.is_on(now) {
-                p.hold(now, p.durations[self.active_index]);
-            }
+            // A reinforcer this schedule has just delivered goes on. There
+            // is no blackout before the first component.
+            let rest = match p.left(now) {
+                (rest, _) if rest > 0.0 => rest,
+                _ => p.durations[self.active_index],
+            };
+            p.hold(now, rest, 0.0);
         }
         let clock = self.clock(now);
         self.period_origin = clock;
@@ -1156,8 +1173,10 @@ impl Alternation {
         let mut since_reinforcer = since_reinforcer;
         if let Some(p) = self.presentation.as_mut() {
             let rest = since_reinforcer.map_or(0.0, |since| (p.durations[index] - since).max(0.0));
-            p.hold(now, rest);
-            since_reinforcer = since_reinforcer.map(|since| since + rest);
+            // A blackout that was interrupted goes on.
+            let (_, dark) = p.left(now);
+            p.hold(now, rest, dark);
+            since_reinforcer = since_reinforcer.map(|since| since + rest + dark);
         }
         let clock = self.clock(now);
         self.clocks.activate(

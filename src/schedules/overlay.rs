@@ -152,6 +152,10 @@ impl Schedule for Overlay {
         self.base.tells_set_up()
     }
 
+    fn needs_no_response(&self) -> bool {
+        self.base.needs_no_response()
+    }
+
     fn is_delaying(&self) -> bool {
         self.base.is_delaying()
     }

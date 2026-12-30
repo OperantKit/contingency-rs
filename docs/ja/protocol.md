@@ -128,6 +128,17 @@ class Schedule(Protocol):
 経過時間 (無ければ `None`)。複合スケジュールと包みは自分のコンポーネントへ渡す。
 ほかのスケジュールでは何もしない。
 
+### `tells_set_up()`・`needs_no_response()`・`is_delaying()`・`cancel_set_up(now)` (Rust)
+
+`at_end = "finish"` か `unobtained = "cancel"` のとき、`Multiple` と `Mixed` が、時間の来た
+コンポーネントに尋ねる:
+
+- `needs_no_response`: 反応なしで強化するスケジュールか (FT・VT・RT・DRO と、それらで組んだもの)。
+- `is_delaying`: 反応の要件が満たされ、あとは反応なしで強化子が来る状態か。
+- `cancel_set_up`: 用意されてまだ渡していない強化子を取り消す。切り替え遅延が預かっているものも含む。
+  次の間隔は `now` から始まる。進行中の間隔はそのまま。
+- `tells_set_up`: 上の 3 つに答えられるか。既定は `false` で、そのとき `Multiple` と `Mixed` は 2 つの設定を断る。
+
 ## 値オブジェクト
 
 4 つすべて不変。Rust では `#[derive(Clone, Debug, PartialEq)]` を

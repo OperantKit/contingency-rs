@@ -226,6 +226,14 @@ impl Schedule for DRO {
     fn needs_no_response(&self) -> bool {
         true
     }
+
+    fn cancel_set_up(&mut self, now: f64) {
+        let missed = matches!(self.mode, DroMode::Momentary) && self.has_response_in_window;
+        let due = |anchor| now - anchor + TIME_TOL >= self.interval;
+        if !missed && self.anchor.is_some_and(due) {
+            self.anchor = Some(now);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------

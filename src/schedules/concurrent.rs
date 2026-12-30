@@ -835,6 +835,15 @@ impl Schedule for Concurrent {
         self.components.values().all(|s| s.tells_set_up())
     }
 
+    /// Not with a changeover requirement, which can hold the reinforcer for
+    /// a response.
+    fn needs_no_response(&self) -> bool {
+        self.cod == 0.0
+            && self.frco == 0
+            && self.cod_directional.is_none()
+            && self.components.values().any(|s| s.needs_no_response())
+    }
+
     /// A reinforcer that waits for the next step because another one came
     /// first is on its way too.
     fn is_delaying(&self) -> bool {
@@ -842,6 +851,7 @@ impl Schedule for Concurrent {
     }
 
     fn cancel_set_up(&mut self, now: f64) {
+        self.pending.clear();
         self.deferred.clear();
         for s in self.components.values_mut() {
             s.cancel_set_up(now);

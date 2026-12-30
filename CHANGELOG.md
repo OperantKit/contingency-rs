@@ -51,6 +51,7 @@
 
 ### Fixed
 
+- `Multiple` and `Mixed` with `component_duration` return a `State` error for a step at infinity instead of never returning.
 - `contingency-hil --port 0` prints the port that the system chose instead of 0.
 - **`FT` as the `incorrect` or `falseAlarm` of `MTS` / `GoNoGo` in the DSL is a timeout** (`incorrect_duration`, `miss_duration`, `false_alarm_duration` in the spec), as contingency-dsl defines it. It ran as a schedule of reinforcement and delivered reinforcers after errors. `VT` and `RT` there, and an `FT` inside another schedule (`TO`, `ResponseCost`, a second-order schedule), are a `Config` error. An `FT` as `consequence`, and one given to the engine directly, stay schedules.
 - The DSL parameter `incorrect` of `GoNoGo` is the schedule of a miss, as contingency-dsl defines it (`go-nogo.md`, §3-5). It was given to the correct withholding of a NoGo trial, which has no programmed consequence. `incorrect=EXT`, the default, behaves as before.

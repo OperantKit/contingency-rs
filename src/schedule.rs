@@ -128,7 +128,8 @@ pub trait Schedule: Send {
 
     /// Cancel a reinforcer that is set up at `now` and has not been
     /// delivered: an interval that has run out, or a delay in progress.
-    /// The next cycle starts at `now`. An interval that is still running
+    /// The next interval starts at `now`; after a delay, a chain goes back
+    /// to its first link. An interval that is still running
     /// is left as it is. The default does nothing.
     fn cancel_set_up(&mut self, _now: f64) {}
 

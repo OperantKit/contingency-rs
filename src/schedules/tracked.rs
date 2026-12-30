@@ -55,6 +55,10 @@ impl Tracked {
         self.inner.tells_set_up()
     }
 
+    pub(crate) fn needs_no_response(&self) -> bool {
+        self.inner.needs_no_response()
+    }
+
     pub(crate) fn is_delaying(&self) -> bool {
         self.inner.is_delaying()
     }

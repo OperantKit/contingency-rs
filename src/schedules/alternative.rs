@@ -164,6 +164,11 @@ impl Schedule for Alternative {
         self.first.tells_set_up() && self.second.tells_set_up()
     }
 
+    /// One component that needs none is enough.
+    fn needs_no_response(&self) -> bool {
+        self.first.needs_no_response() || self.second.needs_no_response()
+    }
+
     fn is_delaying(&self) -> bool {
         self.first.is_delaying() || self.second.is_delaying()
     }

@@ -157,6 +157,15 @@ impl Schedule for FT {
     fn needs_no_response(&self) -> bool {
         true
     }
+
+    fn cancel_set_up(&mut self, now: f64) {
+        if self
+            .anchor
+            .is_some_and(|anchor| now - anchor + TIME_TOL >= self.interval)
+        {
+            self.anchor = Some(now);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -320,6 +329,16 @@ impl Schedule for VT {
     fn needs_no_response(&self) -> bool {
         true
     }
+
+    fn cancel_set_up(&mut self, now: f64) {
+        if self
+            .anchor
+            .is_some_and(|anchor| now - anchor + TIME_TOL >= self.required)
+        {
+            self.anchor = Some(now);
+            self.advance_requirement();
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -446,6 +465,16 @@ impl Schedule for RT {
 
     fn needs_no_response(&self) -> bool {
         true
+    }
+
+    fn cancel_set_up(&mut self, now: f64) {
+        if self
+            .anchor
+            .is_some_and(|anchor| now - anchor + TIME_TOL >= self.required)
+        {
+            self.anchor = Some(now);
+            self.required = Self::draw_interval(&mut self.current_rng, self.mean);
+        }
     }
 }
 

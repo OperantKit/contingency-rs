@@ -132,6 +132,21 @@ time since the last reinforcer the compound delivered, or `None`. The
 compounds and wrappers pass the call on to their components. For every
 other schedule it does nothing.
 
+### `tells_set_up()`, `needs_no_response()`, `is_delaying()`, `cancel_set_up(now)` (Rust)
+
+What `Multiple` and `Mixed` ask the component in force when its time is
+over, with `at_end = "finish"` or `unobtained = "cancel"`:
+
+- `needs_no_response`: the schedule reinforces without a response (FT, VT,
+  RT, DRO, and what is built from them).
+- `is_delaying`: the response requirement has been met, and the reinforcer
+  comes without another response.
+- `cancel_set_up`: take back a reinforcer that is set up and not
+  delivered, also one that a changeover delay holds. The next interval
+  starts at `now`; an interval that is still running is left as it is.
+- `tells_set_up`: whether the schedule answers these. The default is
+  `false`, and `Multiple` and `Mixed` then refuse the two settings.
+
 ## Value objects
 
 All four are immutable. Rust uses `#[derive(Clone, Debug, PartialEq)]`.

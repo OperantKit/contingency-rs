@@ -134,6 +134,15 @@ fn the_multiple_schedule_of_podlesnik_et_al() {
 }
 
 #[test]
+fn a_count_can_be_written_with_a_point() {
+    for text in ["2", "2.0"] {
+        let text = format!("Mult(FR 2, FR 3) @components(per_session={text})");
+        let spec = spec_from_dsl_str(&text).unwrap();
+        assert_eq!(spec["params"]["per_session"], 2);
+    }
+}
+
+#[test]
 fn malformed_annotations_are_errors() {
     let food = "@reinforcer(\"food\", clock_resume=\"post_consumption\")";
     for text in [
