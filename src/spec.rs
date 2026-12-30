@@ -418,6 +418,8 @@ struct AlternationParams {
     reinforcer_duration: Option<Vec<f64>>,
     /// `Some(seed)` for the random order.
     random_order: Option<Option<u64>>,
+    max_in_a_row: Option<u32>,
+    per_session: Option<u32>,
 }
 
 fn alternation_params(p: &Params<'_>, components: usize) -> Result<AlternationParams> {
@@ -452,6 +454,8 @@ fn alternation_params(p: &Params<'_>, components: usize) -> Result<AlternationPa
         component_duration: p.opt_f64("component_duration")?,
         reinforcer_duration,
         random_order,
+        max_in_a_row: p.opt_u32("max_in_a_row")?,
+        per_session: p.opt_u32("per_session")?,
     })
 }
 
@@ -470,6 +474,12 @@ fn build_multiple(p: &Params<'_>) -> Result<Multiple> {
     if let Some(seed) = params.random_order {
         mult = mult.with_random_order(seed);
     }
+    if let Some(max) = params.max_in_a_row {
+        mult = mult.with_max_in_a_row(max)?;
+    }
+    if let Some(presentations) = params.per_session {
+        mult = mult.with_per_session(presentations)?;
+    }
     Ok(mult)
 }
 
@@ -484,6 +494,12 @@ fn build_mixed(p: &Params<'_>) -> Result<Mixed> {
     }
     if let Some(seed) = params.random_order {
         mixed = mixed.with_random_order(seed);
+    }
+    if let Some(max) = params.max_in_a_row {
+        mixed = mixed.with_max_in_a_row(max)?;
+    }
+    if let Some(presentations) = params.per_session {
+        mixed = mixed.with_per_session(presentations)?;
     }
     Ok(mixed)
 }

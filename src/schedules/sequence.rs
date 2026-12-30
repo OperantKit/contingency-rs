@@ -76,8 +76,8 @@ use core::fmt;
 use crate::constants::TIME_TOL;
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
-use crate::helpers::py_random::PyRandom;
 use crate::schedule::Schedule;
+use crate::schedules::component_order::ComponentOrder;
 use crate::types::{MetaValue, Outcome, ResponseEvent};
 use crate::Result;
 
@@ -217,15 +217,16 @@ impl ComponentClocks {
     }
 
     /// Start the next cycle of every component, on clocks set back to 0.
-    /// The first component's clock runs from the reinforcer at `now`.
-    pub(crate) fn restart(&mut self, components: &mut [Box<dyn Schedule>], now: f64) {
+    /// The clock of the component at `first`, which comes into force, runs
+    /// from the reinforcer at `now`.
+    pub(crate) fn restart(&mut self, components: &mut [Box<dyn Schedule>], first: usize, now: f64) {
         for (component, unused) in components.iter_mut().zip(&self.unused) {
             component.restart(0.0, *unused);
         }
         self.reset();
-        self.offsets[0] = now;
+        self.offsets[first] = now;
         self.deliver(now);
-        components[0].activate(0.0, Some(0.0));
+        components[first].activate(0.0, Some(0.0));
     }
 }
 
@@ -279,8 +280,9 @@ pub(crate) struct Alternation {
     period_origin: f64,
     /// Periods that have ended since `period_origin`.
     periods_ended: u64,
-    /// Random instead of cyclic order.
-    order: Option<RandomOrder>,
+    order: ComponentOrder,
+    /// Every component has been presented as often as the session asks.
+    finished: bool,
     /// Stop every clock while a reinforcer is presented.
     presentation: Option<Presentation>,
 }
@@ -367,6 +369,44 @@ impl Multiple {
         self
     }
 
+    /// Present the same component at most `max` times in a row. A
+    /// component that has reached the limit is left out of the next draw;
+    /// the others keep equal probabilities. Podlesnik et al. (2006) drew a
+    /// random sequence in which a component could not occur more than twice
+    /// in a row.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] if `max` is 0 or the order is
+    /// not random (call [`Multiple::with_random_order`] first).
+    pub fn with_max_in_a_row(mut self, max: u32) -> Result<Self> {
+        self.alternation.set_max_in_a_row(max)?;
+        Ok(self)
+    }
+
+    /// Present each component `presentations` times. After the last one no
+    /// component is in force: nothing is reinforced, and `meta` has
+    /// `finished` instead of `current_component`. Ending the session is up
+    /// to the caller.
+    ///
+    /// In a random order the components, the first one included, are then
+    /// drawn without replacement from a list that holds each of them
+    /// `presentations` times, so each draw is in proportion to what is left
+    /// in the list. With [`Multiple::with_max_in_a_row`] a component after
+    /// which the rest of the list could not be presented within the limit
+    /// is left out of the draw.
+    ///
+    /// The count starts again when an enclosing compound restarts the
+    /// schedule.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] if `presentations` is 0.
+    pub fn with_per_session(mut self, presentations: u32) -> Result<Self> {
+        self.alternation.set_per_session(presentations)?;
+        Ok(self)
+    }
+
     /// Stop the clocks of the schedule for `duration` after each
     /// reinforcer it delivers: the periods of
     /// [`Multiple::with_component_duration`] and the clocks of the
@@ -426,6 +466,22 @@ impl Multiple {
     /// Whether the next component is chosen at random.
     pub fn is_random_order(&self) -> bool {
         self.alternation.is_random_order()
+    }
+
+    /// How many times in a row a component can be presented, if limited.
+    pub fn max_in_a_row(&self) -> Option<u32> {
+        self.alternation.max_in_a_row()
+    }
+
+    /// Presentations of each component, if limited.
+    pub fn per_session(&self) -> Option<u32> {
+        self.alternation.per_session()
+    }
+
+    /// Whether every component has been presented
+    /// [`Multiple::per_session`] times.
+    pub fn is_finished(&self) -> bool {
+        self.alternation.is_finished()
     }
 }
 
@@ -495,34 +551,11 @@ impl Presentation {
     }
 }
 
-/// Random choice of the next component.
-#[derive(Debug, Clone)]
-struct RandomOrder {
-    seed: Option<u64>,
-    rng: PyRandom,
-}
-
-impl RandomOrder {
-    fn new(seed: Option<u64>) -> Self {
-        Self {
-            seed,
-            rng: PyRandom::from_optional_seed(seed),
-        }
-    }
-
-    fn next(&mut self, n: usize) -> usize {
-        self.rng.randbelow(n as u64) as usize
-    }
-
-    fn reset(&mut self) {
-        self.rng = PyRandom::from_optional_seed(self.seed);
-    }
-}
-
 impl Alternation {
     /// The caller checks the number of components.
     pub(crate) fn new(components: Vec<Box<dyn Schedule>>) -> Self {
         let clocks = ComponentClocks::new(components.len());
+        let order = ComponentOrder::new(components.len());
         Self {
             components,
             active_index: 0,
@@ -531,7 +564,8 @@ impl Alternation {
             component_duration: None,
             period_origin: 0.0,
             periods_ended: 0,
-            order: None,
+            order,
+            finished: false,
             presentation: None,
         }
     }
@@ -557,7 +591,28 @@ impl Alternation {
 
     /// See [`Multiple::with_random_order`].
     pub(crate) fn set_random_order(&mut self, seed: Option<u64>) {
-        self.order = Some(RandomOrder::new(seed));
+        self.order.set_random(seed);
+        self.begin();
+    }
+
+    /// See [`Multiple::with_max_in_a_row`].
+    pub(crate) fn set_max_in_a_row(&mut self, max: u32) -> Result<()> {
+        self.order.set_max_in_a_row(max)?;
+        self.begin();
+        Ok(())
+    }
+
+    /// See [`Multiple::with_per_session`].
+    pub(crate) fn set_per_session(&mut self, presentations: u32) -> Result<()> {
+        self.order.set_per_session(presentations)?;
+        self.begin();
+        Ok(())
+    }
+
+    /// Settle the first component, once the order is known.
+    fn begin(&mut self) {
+        self.order.reset();
+        self.active_index = self.order.begin();
     }
 
     /// See [`Multiple::with_reinforcer_durations`].
@@ -583,7 +638,19 @@ impl Alternation {
     }
 
     pub(crate) fn is_random_order(&self) -> bool {
-        self.order.is_some()
+        self.order.is_random()
+    }
+
+    pub(crate) fn max_in_a_row(&self) -> Option<u32> {
+        self.order.max_in_a_row()
+    }
+
+    pub(crate) fn per_session(&self) -> Option<u32> {
+        self.order.per_session()
+    }
+
+    pub(crate) fn is_finished(&self) -> bool {
+        self.finished
     }
 
     pub(crate) fn reinforcer_durations(&self) -> Option<&[f64]> {
@@ -596,6 +663,8 @@ impl Alternation {
             .field("last_now", &self.last_now)
             .field("component_duration", &self.component_duration)
             .field("random_order", &self.is_random_order())
+            .field("max_in_a_row", &self.max_in_a_row())
+            .field("per_session", &self.per_session())
             .field("reinforcer_durations", &self.reinforcer_durations());
     }
 
@@ -613,12 +682,12 @@ impl Alternation {
         self.presentation.as_ref().map_or(now, |p| p.clock(now))
     }
 
-    /// The component that follows the active one.
-    fn next_index(&mut self) -> usize {
-        let n = self.components.len();
-        match self.order.as_mut() {
-            Some(order) => order.next(n),
-            None => (self.active_index + 1) % n,
+    /// The presentation of the active component ends at `now`, on the
+    /// clock without the reinforcers.
+    fn end_presentation(&mut self, now: f64) {
+        match self.order.next(self.active_index) {
+            Some(next) => self.enter(next, now),
+            None => self.finished = true,
         }
     }
 
@@ -629,36 +698,37 @@ impl Alternation {
         let Some(duration) = self.component_duration else {
             return;
         };
-        loop {
+        while !self.finished {
             let end = self.period_origin + (self.periods_ended + 1) as f64 * duration;
             if now + TIME_TOL < end {
                 return;
             }
             self.periods_ended += 1;
-            let next = self.next_index();
-            self.enter(next, end);
+            self.end_presentation(end);
         }
     }
 
-    /// Step the component in force. Returns its index with the outcome.
+    /// Step the component in force. Returns its index with the outcome, or
+    /// no index when no component is in force.
     pub(crate) fn step(
         &mut self,
         now: f64,
         event: Option<&ResponseEvent>,
-    ) -> Result<(usize, Outcome)> {
+    ) -> Result<(Option<usize>, Outcome)> {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
         self.last_now = Some(now);
         if self.presentation.as_ref().is_some_and(|p| p.is_on(now)) {
-            let nothing = Outcome {
-                reinforced: false,
-                reinforcer: None,
-                meta: BTreeMap::new(),
-            };
-            return Ok((self.active_index, nothing));
+            return Ok((Some(self.active_index), Outcome::empty()));
         }
         let clock = self.clock(now);
         self.change_by_time(clock);
+        if self.finished {
+            let mut over = Outcome::empty();
+            over.meta
+                .insert("finished".to_string(), MetaValue::Bool(true));
+            return Ok((None, over));
+        }
 
         let index = self.active_index;
         let mut inner = self
@@ -678,13 +748,12 @@ impl Alternation {
             // The next component starts when the reinforcer is over.
             self.clocks.deliver(clock - presented);
             if self.component_duration.is_none() {
-                let next = self.next_index();
-                self.enter(next, clock);
+                self.end_presentation(clock);
             }
         } else {
             inner.reinforcer = None;
         }
-        Ok((index, inner))
+        Ok((Some(index), inner))
     }
 
     pub(crate) fn state(&self) -> BTreeMap<String, MetaValue> {
@@ -697,8 +766,18 @@ impl Alternation {
         // honours the settings (an older one ignores them).
         state.insert(
             "random_order".to_string(),
-            MetaValue::Bool(self.order.is_some()),
+            MetaValue::Bool(self.is_random_order()),
         );
+        if let Some(max) = self.max_in_a_row() {
+            state.insert("max_in_a_row".to_string(), MetaValue::Int(max.into()));
+        }
+        if let Some(presentations) = self.per_session() {
+            state.insert(
+                "per_session".to_string(),
+                MetaValue::Int(presentations.into()),
+            );
+            state.insert("finished".to_string(), MetaValue::Bool(self.finished));
+        }
         if let Some(duration) = self.component_duration {
             state.insert("component_duration".to_string(), MetaValue::Float(duration));
         }
@@ -712,13 +791,11 @@ impl Alternation {
     }
 
     pub(crate) fn reset(&mut self) {
-        self.active_index = 0;
+        self.begin();
+        self.finished = false;
         self.last_now = None;
         self.period_origin = 0.0;
         self.periods_ended = 0;
-        if let Some(order) = self.order.as_mut() {
-            order.reset();
-        }
         if let Some(p) = self.presentation.as_mut() {
             p.reset();
         }
@@ -729,20 +806,23 @@ impl Alternation {
     }
 
     /// The random order, if any, goes on from where it was: a restart
-    /// starts the next cycle, not the same sequence again.
+    /// starts the next cycle, not the same sequence again. The presentations
+    /// of `per_session` are counted from the restart.
     pub(crate) fn restart(&mut self, now: f64) {
-        self.active_index = 0;
+        self.active_index = self.order.begin();
+        self.finished = false;
         self.last_now = None;
         if let Some(p) = self.presentation.as_mut() {
             // A reinforcer this schedule has just delivered goes on.
             if !p.is_on(now) {
-                p.hold(now, p.durations[0]);
+                p.hold(now, p.durations[self.active_index]);
             }
         }
         let clock = self.clock(now);
         self.period_origin = clock;
         self.periods_ended = 0;
-        self.clocks.restart(&mut self.components, clock);
+        self.clocks
+            .restart(&mut self.components, self.active_index, clock);
     }
 
     pub(crate) fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
@@ -766,10 +846,12 @@ impl Alternation {
 impl Schedule for Multiple {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
         let (index, mut outcome) = self.alternation.step(now, event)?;
-        outcome.meta.insert(
-            "current_component".to_string(),
-            MetaValue::Str(self.stimuli[index].clone()),
-        );
+        if let Some(index) = index {
+            outcome.meta.insert(
+                "current_component".to_string(),
+                MetaValue::Str(self.stimuli[index].clone()),
+            );
+        }
         Ok(outcome)
     }
 
@@ -975,7 +1057,7 @@ impl Schedule for Chained {
     fn restart(&mut self, now: f64, _reinforced: bool) {
         self.active_index = 0;
         self.last_now = None;
-        self.clocks.restart(&mut self.components, now);
+        self.clocks.restart(&mut self.components, 0, now);
     }
 
     fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
@@ -1160,7 +1242,7 @@ impl Schedule for Tandem {
     fn restart(&mut self, now: f64, _reinforced: bool) {
         self.active_index = 0;
         self.last_now = None;
-        self.clocks.restart(&mut self.components, now);
+        self.clocks.restart(&mut self.components, 0, now);
     }
 
     fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {

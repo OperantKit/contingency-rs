@@ -63,12 +63,7 @@ fn a_seed_repeats_the_random_order() {
 
 #[test]
 fn what_is_refused_is_named() {
-    for name in [
-        "max_in_a_row=2",
-        "per_session=12",
-        "at_end=\"cut\"",
-        "unobtained=\"cancel\"",
-    ] {
+    for name in ["at_end=\"cut\"", "unobtained=\"cancel\""] {
         let text =
             format!("Mult(FI 5-s, EXT) @components(duration=60-s, order=\"random\", {name})");
         let error = spec_from_dsl_str(&text).expect_err(&text);
@@ -93,6 +88,11 @@ fn malformed_annotations_are_errors() {
         "Mult(FR 2, FR 3) @components(duration=50%)".to_string(),
         "Mult(FR 2, FR 3) @components(order=\"blocked\")".to_string(),
         "Mult(FR 2, FR 3) @components(order=1)".to_string(),
+        "Mult(FR 2, FR 3) @components(max_in_a_row=2)".to_string(),
+        "Mult(FR 2, FR 3) @components(order=\"random\", max_in_a_row=0)".to_string(),
+        "Mult(FR 2, FR 3) @components(per_session=0)".to_string(),
+        "Mult(FR 2, FR 3) @components(per_session=1.5)".to_string(),
+        "Mult(FR 2, FR 3) @components(per_session=\"all\")".to_string(),
         "Mult(FR 2, FR 3) @components(order=\"fixed\") @components(duration=5-s)".to_string(),
         "@components(order=\"fixed\")\nMult(FR 2, FR 3) @components(duration=5-s)".to_string(),
         "FI 5-s @components(duration=60-s)".to_string(),

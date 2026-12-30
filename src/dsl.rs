@@ -24,9 +24,10 @@
 //!   timeout, not a schedule: it is written as `incorrect_duration`,
 //!   `miss_duration` or `false_alarm_duration`. `VT` and `RT` there are a
 //!   [`BridgeError::Config`]. As a `consequence` they are schedules.
-//! * `@components(duration=, order=)` is written on its `Mult` or `Mix` as
-//!   `component_duration` and `order` (`"random"`; `"fixed"` is the
-//!   default, `cyclic`). It applies to the `Mult` or `Mix` it is written
+//! * `@components(duration=, order=, max_in_a_row=, per_session=)` is
+//!   written on its `Mult` or `Mix` as `component_duration`, `order`
+//!   (`"random"`; `"fixed"` is the default, `cyclic`), `max_in_a_row` and
+//!   `per_session`. It applies to the `Mult` or `Mix` it is written
 //!   on, or to the only one inside what it is written on. A random order
 //!   takes its seed after the components have taken theirs.
 //! * With `@components`, `@reinforcer(duration=,
@@ -41,10 +42,9 @@
 //! # What has no spec form
 //!
 //! These return [`BridgeError::Unrepresentable`]: `Mult` / `Mix` with `BO`
-//! greater than zero, the other parameters of `@components`
-//! (`max_in_a_row`, `per_session`, `at_end`, `unobtained`),
-//! `clock_resume="post_consumption"` with `@components` on a `Mult` / `Mix`
-//! that is not the whole schedule, `Overlay` with a `target` other than `all` /
+//! greater than zero, the other parameters of `@components` (`at_end`,
+//! `unobtained`), `per_session` or `clock_resume="post_consumption"` with
+//! `@components` on a `Mult` / `Mix` that is not the whole schedule, `Overlay` with a `target` other than `all` /
 //! `changeover`, any other combinator parameter the spec has no key for,
 //! `Pctl` with a target other than `IRT`, `Adj` with target `delay` or
 //! `amount`, and the declaration form `MTS(samples=...)`.
@@ -1000,6 +1000,7 @@ impl Translator<'_> {
                 };
                 let (mut duration, mut order, mut seed, mut reinforcers) =
                     (Value::Null, Value::Null, Value::Null, Value::Null);
+                let (mut max_in_a_row, mut per_session) = (Value::Null, Value::Null);
                 if let Some(p) = presentation {
                     let time = |(value, unit): &Time| self.time(*value, unit.as_deref());
                     if let Some(d) = &p.duration {
@@ -1009,6 +1010,8 @@ impl Translator<'_> {
                         order = Value::from("random");
                         seed = next_seed(scope)?;
                     }
+                    max_in_a_row = p.max_in_a_row.map_or(Value::Null, Value::from);
+                    per_session = p.per_session.map_or(Value::Null, Value::from);
                     if let Some(durations) = &p.reinforcers {
                         let all = durations.iter().map(time).collect::<Result<Vec<_>>>()?;
                         reinforcers = if all.iter().all(|d| *d == all[0]) {
@@ -1030,6 +1033,8 @@ impl Translator<'_> {
                         ("component_duration", duration),
                         ("order", order),
                         ("seed", seed),
+                        ("max_in_a_row", max_in_a_row),
+                        ("per_session", per_session),
                         ("reinforcer_duration", reinforcers),
                     ],
                 ))

@@ -22,6 +22,7 @@ mod tracked;
 pub mod alternative;
 pub use alternative::*;
 
+mod component_order;
 pub mod concurrent;
 pub use concurrent::*;
 

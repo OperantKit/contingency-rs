@@ -97,6 +97,31 @@ impl Mixed {
         self
     }
 
+    /// Present the same component at most `max` times in a row, as
+    /// [`Multiple::with_max_in_a_row`](super::Multiple::with_max_in_a_row)
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] if `max` is 0 or the order is
+    /// not random.
+    pub fn with_max_in_a_row(mut self, max: u32) -> Result<Self> {
+        self.alternation.set_max_in_a_row(max)?;
+        Ok(self)
+    }
+
+    /// Present each component `presentations` times, as
+    /// [`Multiple::with_per_session`](super::Multiple::with_per_session)
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] if `presentations` is 0.
+    pub fn with_per_session(mut self, presentations: u32) -> Result<Self> {
+        self.alternation.set_per_session(presentations)?;
+        Ok(self)
+    }
+
     /// Stop the clocks of the schedule for `duration` after each
     /// reinforcer it delivers, as
     /// [`Multiple::with_reinforcer_duration`](super::Multiple::with_reinforcer_duration)
@@ -133,6 +158,22 @@ impl Mixed {
         self.alternation.is_random_order()
     }
 
+    /// How many times in a row a component can be presented, if limited.
+    pub fn max_in_a_row(&self) -> Option<u32> {
+        self.alternation.max_in_a_row()
+    }
+
+    /// Presentations of each component, if limited.
+    pub fn per_session(&self) -> Option<u32> {
+        self.alternation.per_session()
+    }
+
+    /// Whether every component has been presented
+    /// [`Mixed::per_session`] times.
+    pub fn is_finished(&self) -> bool {
+        self.alternation.is_finished()
+    }
+
     /// How long the clocks stop after a reinforcer of each component, if
     /// they do.
     pub fn reinforcer_durations(&self) -> Option<&[f64]> {
@@ -143,10 +184,12 @@ impl Mixed {
 impl Schedule for Mixed {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
         let (index, mut outcome) = self.alternation.step(now, event)?;
-        outcome.meta.insert(
-            "current_component".to_string(),
-            MetaValue::Int(index as i64),
-        );
+        if let Some(index) = index {
+            outcome.meta.insert(
+                "current_component".to_string(),
+                MetaValue::Int(index as i64),
+            );
+        }
         Ok(outcome)
     }
 

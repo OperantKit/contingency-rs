@@ -1,8 +1,8 @@
 //! `@components`: how `Mult` or `Mix` presents its components.
 //!
 //! The expression says which schedules alternate and leaves open when they
-//! change. The annotation says that. `duration` and `order` go to
-//! [`Multiple`](crate::schedules::Multiple) and
+//! change. The annotation says that. `duration`, `order`, `max_in_a_row` and
+//! `per_session` go to [`Multiple`](crate::schedules::Multiple) and
 //! [`Mixed`](crate::schedules::Mixed); the other parameters are refused.
 
 use std::cell::{Cell, RefCell};
@@ -21,6 +21,8 @@ pub(super) type Time = (f64, Option<String>);
 pub(super) struct Presentation {
     pub(super) duration: Option<Time>,
     pub(super) random: bool,
+    pub(super) max_in_a_row: Option<u32>,
+    pub(super) per_session: Option<u32>,
     /// Time left out after a reinforcer of each component.
     pub(super) reinforcers: Option<Vec<Time>>,
 }
@@ -72,11 +74,22 @@ impl<'a> Components<'a> {
                 }
             }
         }
+        // The presentations of a session are counted once, so nothing may
+        // restart or leave the schedule that counts them.
+        if presentation.per_session.is_some() && !self.is_whole(target) {
+            return Err(unrepresentable(
+                "@components per_session on a Mult or Mix that is not the whole schedule",
+            ));
+        }
         if self.first.replace(false) {
             presentation.reinforcers = self.reinforcers(target)?;
         }
         *self.pending.borrow_mut() = Some(presentation);
         Ok(())
+    }
+
+    fn is_whole(&self, target: &ScheduleExpr) -> bool {
+        std::ptr::eq(target, bare(self.root))
     }
 
     /// The settings for the `Mult` or `Mix` being translated.
@@ -98,8 +111,7 @@ impl<'a> Components<'a> {
         if !stops {
             return Ok(None);
         }
-        let Some(compound) = alternation(target).filter(|_| std::ptr::eq(target, bare(self.root)))
-        else {
+        let Some(compound) = alternation(target).filter(|_| self.is_whole(target)) else {
             return Err(unrepresentable(
                 "@reinforcer(clock_resume=\"post_consumption\") with @components on a Mult or Mix \
                  that is not the whole schedule",
@@ -284,7 +296,7 @@ fn read(annotation: &Annotation, program: &[Annotation]) -> Result<Presentation>
     let refused: Vec<&str> = params
         .keys()
         .map(String::as_str)
-        .filter(|key| !["duration", "order"].contains(key))
+        .filter(|key| !["duration", "order", "max_in_a_row", "per_session"].contains(key))
         .collect();
     if !refused.is_empty() {
         return Err(unrepresentable(format!(
@@ -317,10 +329,34 @@ fn read(annotation: &Annotation, program: &[Annotation]) -> Result<Presentation>
             )))
         }
     };
+    let max_in_a_row = count(annotation, "max_in_a_row")?;
+    if max_in_a_row.is_some() && !random {
+        return Err(config("@components max_in_a_row needs order=\"random\""));
+    }
     Ok(Presentation {
         duration,
         random,
+        max_in_a_row,
+        per_session: count(annotation, "per_session")?,
         reinforcers: None,
+    })
+}
+
+/// An integer parameter of at least 1.
+fn count(annotation: &Annotation, key: &str) -> Result<Option<u32>> {
+    let Some(value) = param(annotation, key) else {
+        return Ok(None);
+    };
+    let n = match value {
+        AnnotationValue::Int(i) | AnnotationValue::Json(JsonValue::Int(i)) => {
+            u32::try_from(*i).ok().filter(|n| *n >= 1)
+        }
+        _ => None,
+    };
+    n.map(Some).ok_or_else(|| {
+        config(format!(
+            "@components {key} must be an integer >= 1, got {value:?}"
+        ))
     })
 }
 
