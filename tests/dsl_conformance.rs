@@ -773,3 +773,63 @@ fn a_declaration_that_changes_nothing_leaves_punishers_as_they_are() {
         );
     }
 }
+
+#[test]
+fn a_fixed_time_after_an_error_is_the_duration_of_a_timeout() {
+    let mts = translate("MTS(comparisons=2, consequence=CRF, incorrect=FT500ms, ITI=1s)").unwrap();
+    assert_eq!(mts["params"]["incorrect_duration"], 0.5);
+    assert!(mts["params"].get("incorrect").is_none());
+
+    // `falseAlarm` is `incorrect` when it is left out.
+    let both =
+        translate("GoNoGo(responseWindow=2s, consequence=CRF, incorrect=FT10s, ITI=1s)").unwrap();
+    assert_eq!(both["params"]["miss_duration"], 10.0);
+    assert_eq!(both["params"]["false_alarm_duration"], 10.0);
+    for key in ["miss", "false_alarm"] {
+        assert!(both["params"].get(key).is_none(), "{key}");
+    }
+
+    // A fixed time after a correct response stays a schedule.
+    let correct = translate("MTS(comparisons=2, consequence=FT10s, ITI=1s)").unwrap();
+    assert_eq!(correct["params"]["consequence"]["type"], "FT");
+}
+
+#[test]
+fn an_error_followed_by_a_fixed_time_is_never_reinforced() {
+    let mut s =
+        from_dsl_str("MTS(comparisons=2, consequence=EXT, incorrect=FT10s, ITI=5s)").unwrap();
+    for step in 0..400 {
+        let now = f64::from(step) * 0.5;
+        let out = s.step(now, Some(&ResponseEvent::on("choice_0", now)));
+        assert!(!out.unwrap().reinforced, "{now}");
+    }
+}
+
+#[test]
+fn other_time_schedules_after_an_error_are_rejected() {
+    for schedule in [
+        "VT10s",
+        "RT10s",
+        "FT10s TO(duration=5s, reset_on_response=false)",
+        "VT10s ResponseCost(amount=1)",
+        // A second-order schedule reinforces errors by the clock all the same.
+        "FR2(FT10s)",
+        "FT10s(FR2)",
+        "FI30s(VT10s)",
+    ] {
+        for source in [
+            format!("MTS(comparisons=2, consequence=CRF, incorrect={schedule}, ITI=1s)"),
+            format!("GoNoGo(responseWindow=2s, consequence=CRF, incorrect={schedule}, falseAlarm=EXT, ITI=1s)"),
+            format!("GoNoGo(responseWindow=2s, consequence=CRF, falseAlarm={schedule}, ITI=1s)"),
+        ] {
+            let err = translate(&source);
+            assert!(matches!(err, Err(BridgeError::Config(_))), "{source}: {err:?}");
+        }
+    }
+    // Schedules that reinforce errors by responses or intervals still do.
+    for schedule in ["CRF", "RR5", "VR5", "VI30s", "FR2(FI5s)"] {
+        let source = format!("MTS(comparisons=2, consequence=CRF, incorrect={schedule}, ITI=1s)");
+        let spec = translate(&source).unwrap();
+        assert!(spec["params"].get("incorrect").is_some(), "{source}");
+    }
+}

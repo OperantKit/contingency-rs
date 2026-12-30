@@ -20,6 +20,10 @@
 //! * Values the DSL fixes but the spec defaults differently are written
 //!   explicitly: `Percentile.direction` (`below` when the DSL names none)
 //!   and the `iti` of `MatchingToSample` / `GoNoGo`.
+//! * `FT t` as the `incorrect` or `falseAlarm` of `MTS` / `GoNoGo` is a
+//!   timeout, not a schedule: it is written as `incorrect_duration`,
+//!   `miss_duration` or `false_alarm_duration`. `VT` and `RT` there are a
+//!   [`BridgeError::Config`]. As a `consequence` they are schedules.
 //! * `@components(duration=, order=)` is written on its `Mult` or `Mix` as
 //!   `component_duration` and `order` (`"random"`; `"fixed"` is the
 //!   default, `cyclic`). It applies to the `Mult` or `Mix` it is written
@@ -1409,6 +1413,8 @@ impl Translator<'_> {
             Some(TrialParam::Schedule(s)) => self.expr(s, scope),
             Some(other) => Err(config(format!("{key} must be a schedule, got {other:?}"))),
         };
+        // The schedule of an error and the duration of its timeout.
+        let error = |key: &str| error_outcome(key, nested(key)?);
         let zero = real(0.0)?;
 
         match t.trial_type.as_str() {
@@ -1430,14 +1436,18 @@ impl Translator<'_> {
                     Some(choice) => choice,
                     None => real(5.0)?,
                 };
+                // In this order: each nested schedule takes the next seed.
+                let consequence = nested("consequence")?;
+                let (incorrect, incorrect_duration) = error("incorrect")?;
                 Ok(spec(
                     "MatchingToSample",
                     [
                         ("n_comparisons", comparisons),
                         ("sample_duration", sample),
                         ("choice_timeout", choice),
-                        ("consequence", nested("consequence")?),
-                        ("incorrect", nested("incorrect")?),
+                        ("consequence", consequence),
+                        ("incorrect", incorrect),
+                        ("incorrect_duration", incorrect_duration),
                         ("iti", iti),
                         ("seed", next_seed(scope)?),
                         ("correction", correction),
@@ -1452,15 +1462,21 @@ impl Translator<'_> {
                 }
                 let window = time("responseWindow", "responseWindowUnit")?
                     .ok_or_else(|| config("GoNoGo requires a 'responseWindow' parameter"))?;
+                // In this order: each nested schedule takes the next seed.
+                let consequence = nested("consequence")?;
+                let (miss, miss_duration) = error("incorrect")?;
+                let (false_alarm, false_alarm_duration) = error("falseAlarm")?;
                 Ok(spec(
                     "GoNoGo",
                     [
                         ("go_probability", real(0.5)?),
                         ("response_window", window),
                         ("iti", time("ITI", "ITI_unit")?.unwrap_or(zero)),
-                        ("correct_go_schedule", nested("consequence")?),
-                        ("miss", nested("incorrect")?),
-                        ("false_alarm", nested("falseAlarm")?),
+                        ("correct_go_schedule", consequence),
+                        ("miss", miss),
+                        ("miss_duration", miss_duration),
+                        ("false_alarm", false_alarm),
+                        ("false_alarm_duration", false_alarm_duration),
                         ("seed", next_seed(scope)?),
                     ],
                 ))
@@ -1468,6 +1484,39 @@ impl Translator<'_> {
             other => Err(config(format!("unknown trial type {other:?}"))),
         }
     }
+}
+
+/// Split the spec of `incorrect` or `falseAlarm` into a schedule and the
+/// duration of a timeout: `FT t` after an error is a timeout of `t`, not a
+/// schedule of reinforcement. The other time schedules, which would
+/// reinforce errors by the clock, and an `FT` inside another schedule are
+/// rejected.
+fn error_outcome(key: &str, schedule: Value) -> Result<(Value, Value)> {
+    if schedule["type"] == "FT" {
+        let interval = &schedule["params"]["interval"];
+        if interval.as_f64().is_some_and(|t| t <= 0.0) {
+            return Err(config(format!(
+                "{key}: FT requires interval > 0, got {interval}"
+            )));
+        }
+        return Ok((Value::Null, interval.clone()));
+    }
+    if has_time_schedule(&schedule) {
+        return Err(config(format!(
+            "{key}: a time schedule after an error is a timeout, and only a plain FT \
+             gives its duration, as in {key}=FT10s"
+        )));
+    }
+    Ok((schedule, Value::Null))
+}
+
+/// Whether `schedule`, or a schedule inside it, is a time schedule.
+fn has_time_schedule(schedule: &Value) -> bool {
+    matches!(schedule["type"].as_str(), Some("FT" | "VT" | "RT"))
+        || ["inner", "overall", "unit"]
+            .iter()
+            .filter_map(|key| schedule["params"].get(*key))
+            .any(has_time_schedule)
 }
 
 fn unresolved(name: &str) -> BridgeError {

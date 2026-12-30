@@ -30,9 +30,19 @@
 //! Mostofsky (Ed.), *Stimulus Generalization* (pp. 284-330). Stanford
 //! University Press.
 //!
+//! Ferster, C. B., & Appel, J. B. (1961). Punishment of S-delta responding
+//! in matching to sample by time out from positive reinforcement. *Journal
+//! of the Experimental Analysis of Behavior*, 4(1), 45-56.
+//! <https://doi.org/10.1901/jeab.1961.4-45>
+//!
 //! Nevin, J. A. (1969). Signal detection theory and operant behavior.
 //! *Journal of the Experimental Analysis of Behavior*, 12(3), 475-480.
 //! <https://doi.org/10.1901/jeab.1969.12-475>
+//!
+//! Terman, M., & Terman, J. S. (1973). Latency differentiation of hits and
+//! false alarms in an operant-psychophysical test. *Journal of the
+//! Experimental Analysis of Behavior*, 20(3), 439-445.
+//! <https://doi.org/10.1901/jeab.1973.20-439>
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -68,6 +78,33 @@ fn require_positive(name: &str, value: f64) -> Result<f64> {
 
 fn make_rng(seed: Option<u64>) -> PyRandom {
     PyRandom::from_optional_seed(seed)
+}
+
+/// Step the schedule of a correct outcome on a clock that leaves out
+/// `stopped`, the time of the timeouts so far, and map the reinforcer time
+/// back to `now`. Ferster & Appel (1961, p. 46) stopped the programmer of
+/// the variable interval during a timeout.
+fn step_correct(
+    schedule: &mut dyn Schedule,
+    stopped: f64,
+    now: f64,
+    event: Option<&ResponseEvent>,
+) -> Result<Outcome> {
+    let local = now - stopped;
+    let local_event = event.map(|e| ResponseEvent {
+        time: local,
+        operandum: e.operandum.clone(),
+    });
+    let mut out = schedule.step(local, local_event.as_ref())?;
+    if let Some(r) = out.reinforcer.as_mut() {
+        // `local + stopped` can differ from `now` in the last digit.
+        r.time = if r.time == local {
+            now
+        } else {
+            r.time + stopped
+        };
+    }
+    Ok(out)
 }
 
 // ---------------------------------------------------------------------------
@@ -259,6 +296,10 @@ pub struct MatchingToSample {
     incorrect_duration: f64,
     shuffle_positions: bool,
     outcome_duration: f64,
+    /// Whether the consequence phase is the timeout of an incorrect choice.
+    in_timeout: bool,
+    /// Time of the timeouts so far, which the clock of `consequence` leaves out.
+    stopped: f64,
 }
 
 impl core::fmt::Debug for MatchingToSample {
@@ -350,6 +391,8 @@ impl MatchingToSample {
             incorrect_duration: 0.0,
             shuffle_positions: true,
             outcome_duration: 0.0,
+            in_timeout: false,
+            stopped: 0.0,
         })
     }
 
@@ -410,6 +453,11 @@ impl MatchingToSample {
     /// consequence and start the ITI at the choice, and so does a correct
     /// choice the `consequence` schedule does not reinforce (the duration
     /// is the time of a delivered reinforcer).
+    ///
+    /// The clock of the `consequence` schedule stands still during the
+    /// incorrect duration, a timeout (Ferster & Appel, 1961, p. 46): with
+    /// `FI(20)` and 10 s, two incorrect choices put the reinforcer off by
+    /// 20 s.
     ///
     /// Cumming & Berryman (1961, p. 282): 3 s of grain after a matching
     /// choice, 3 s of blackout after a nonmatching one, and the ITI
@@ -707,6 +755,7 @@ impl MatchingToSample {
         } else {
             MtsPhase::Iti
         };
+        self.in_timeout = self.outcome_duration > 0.0 && label == "incorrect";
         self.phase_started = Some(now);
         self.pending_outcome_label = Some(label);
         self.settle_correction(label);
@@ -769,6 +818,7 @@ impl MatchingToSample {
                 return Ok(Self::unreinforced(meta));
             }
         }
+        let stopped = self.stopped;
         let sched_slot = if correct {
             &mut self.consequence
         } else {
@@ -782,7 +832,11 @@ impl MatchingToSample {
             }),
             None => Ok(Self::unreinforced(meta)),
             Some(sched) => {
-                let sub = sched.step(now, Some(event))?;
+                let sub = if correct {
+                    step_correct(sched.as_mut(), stopped, now, Some(event))?
+                } else {
+                    sched.step(now, Some(event))?
+                };
                 if correct && !sub.reinforced && self.phase == MtsPhase::Consequence {
                     // `consequence_duration` is the time of a delivered
                     // reinforcer; a correct choice the consequence schedule
@@ -840,6 +894,10 @@ impl Schedule for MatchingToSample {
                 MtsPhase::Consequence => {
                     let started = self.phase_started.unwrap();
                     if now - started >= self.outcome_duration - TIME_TOL {
+                        if self.in_timeout {
+                            self.stopped += self.outcome_duration;
+                            self.in_timeout = false;
+                        }
                         self.phase = MtsPhase::Iti;
                         self.phase_started = Some(started + self.outcome_duration);
                         progressed = true;
@@ -908,6 +966,8 @@ impl Schedule for MatchingToSample {
         self.repeats_done = 0;
         self.repeat_next = false;
         self.on_correction_trial = false;
+        self.in_timeout = false;
+        self.stopped = 0.0;
         if let Some(c) = self.consequence.as_mut() {
             c.reset();
         }
@@ -925,6 +985,7 @@ impl Schedule for MatchingToSample {
 enum GngPhase {
     Go,
     NoGo,
+    Consequence,
     Iti,
 }
 
@@ -941,11 +1002,19 @@ enum GngPhase {
 /// outcomes without a response are settled at the end of the response window,
 /// so their schedules are stepped there with a time tick.
 ///
+/// A miss and a false alarm can also start a timeout
+/// ([`GoNoGo::with_error_durations`]).
+///
 /// # References
 ///
 /// Nevin, J. A. (1969). Signal detection theory and operant behavior.
 /// *Journal of the Experimental Analysis of Behavior*, 12(3), 475-480.
 /// <https://doi.org/10.1901/jeab.1969.12-475>
+///
+/// Terman, M., & Terman, J. S. (1973). Latency differentiation of hits and
+/// false alarms in an operant-psychophysical test. *Journal of the
+/// Experimental Analysis of Behavior*, 20(3), 439-445.
+/// <https://doi.org/10.1901/jeab.1973.20-439>
 pub struct GoNoGo {
     go_probability: f64,
     response_window: f64,
@@ -954,6 +1023,13 @@ pub struct GoNoGo {
     correct_nogo_schedule: Option<Box<dyn Schedule>>,
     false_alarm: Option<Box<dyn Schedule>>,
     miss: Option<Box<dyn Schedule>>,
+    miss_duration: f64,
+    false_alarm_duration: f64,
+    /// Duration of the timeout of the current trial.
+    outcome_duration: f64,
+    /// Time of the timeouts so far, which the clocks of the schedules of the
+    /// two correct outcomes leave out.
+    stopped: f64,
     seed: Option<u64>,
     rng: PyRandom,
     phase: GngPhase,
@@ -970,6 +1046,8 @@ impl core::fmt::Debug for GoNoGo {
             .field("go_probability", &self.go_probability)
             .field("response_window", &self.response_window)
             .field("iti", &self.iti)
+            .field("miss_duration", &self.miss_duration)
+            .field("false_alarm_duration", &self.false_alarm_duration)
             .field("phase", &self.phase)
             .field("trial_index", &self.trial_index)
             .field("current_is_go", &self.current_is_go)
@@ -1010,6 +1088,10 @@ impl GoNoGo {
             correct_nogo_schedule,
             false_alarm,
             miss: None,
+            miss_duration: 0.0,
+            false_alarm_duration: 0.0,
+            outcome_duration: 0.0,
+            stopped: 0.0,
             seed,
             rng,
             phase,
@@ -1026,6 +1108,21 @@ impl GoNoGo {
     pub fn with_miss(mut self, miss: Option<Box<dyn Schedule>>) -> Self {
         self.miss = miss;
         self
+    }
+
+    /// Durations of the timeout after a miss and after a false alarm. The
+    /// ITI starts when the timeout ends; responses during it have no effect
+    /// and do not lengthen it, and [`GoNoGo::phase`] is `"consequence"`.
+    /// The timeout of a miss starts at the end of the response window. The
+    /// clocks of `correct_go_schedule` and `correct_nogo_schedule` stand
+    /// still during a timeout. Both `0` (the default) start the ITI at once.
+    ///
+    /// Terman & Terman (1973, p. 440): 5 s after a false alarm, no
+    /// consequence of a miss.
+    pub fn with_error_durations(mut self, miss: f64, false_alarm: f64) -> Result<Self> {
+        self.miss_duration = require_nonneg("miss_duration", miss)?;
+        self.false_alarm_duration = require_nonneg("false_alarm_duration", false_alarm)?;
+        Ok(self)
     }
 
     /// Probability a trial is Go.
@@ -1053,11 +1150,13 @@ impl GoNoGo {
         self.current_is_go
     }
 
-    /// Current phase (`"go"`, `"nogo"`, or `"iti"`).
+    /// Current phase (`"go"`, `"nogo"`, `"consequence"` during the timeout
+    /// of an error, or `"iti"`).
     pub fn phase(&self) -> &'static str {
         match self.phase {
             GngPhase::Go => "go",
             GngPhase::NoGo => "nogo",
+            GngPhase::Consequence => "consequence",
             GngPhase::Iti => "iti",
         }
     }
@@ -1076,8 +1175,19 @@ impl GoNoGo {
         self.phase_started = Some(now);
     }
 
+    /// End the trial at `now`: the timeout of an error (if it lasts) and
+    /// then the ITI.
     fn enter_iti(&mut self, now: f64, label: &'static str) {
-        self.phase = GngPhase::Iti;
+        self.outcome_duration = match label {
+            "incorrect" => self.miss_duration,
+            "false_alarm" => self.false_alarm_duration,
+            _ => 0.0,
+        };
+        self.phase = if self.outcome_duration > 0.0 {
+            GngPhase::Consequence
+        } else {
+            GngPhase::Iti
+        };
         self.phase_started = Some(now);
         self.pending_outcome_label = Some(label);
     }
@@ -1106,7 +1216,7 @@ impl GoNoGo {
         let is_go = self.current_is_go;
         let label = if is_go { "correct" } else { "false_alarm" };
         // Close the trial before building the outcome: the reported
-        // phase is the one the schedule is in after this step (`"iti"`),
+        // phase is the one the schedule is in after this step,
         // matching contingency-py.
         self.enter_iti(now, label);
         self.pending_outcome_label = None;
@@ -1146,7 +1256,12 @@ impl GoNoGo {
                 meta,
             });
         }
-        let sub = target_slot.as_mut().unwrap().step(now, Some(event))?;
+        let sched = target_slot.as_mut().unwrap();
+        let sub = if is_go {
+            step_correct(sched.as_mut(), self.stopped, now, Some(event))?
+        } else {
+            sched.step(now, Some(event))?
+        };
         let mut meta = alloc::collections::BTreeMap::new();
         meta.insert("phase".into(), MetaValue::Str(phase_snapshot.into()));
         meta.insert(
@@ -1181,13 +1296,16 @@ impl Schedule for GoNoGo {
                     if now - started >= self.response_window - TIME_TOL {
                         let boundary = started + self.response_window;
                         let (phase, label, slot) = if self.current_is_go {
-                            // The phase after this step, as for a miss without a schedule.
                             ("iti", "incorrect", &mut self.miss)
                         } else {
                             ("nogo", "correct_withhold", &mut self.correct_nogo_schedule)
                         };
                         if let Some(sched) = slot.as_mut() {
-                            let sub = sched.step(boundary, None)?;
+                            let sub = if self.current_is_go {
+                                sched.step(boundary, None)?
+                            } else {
+                                step_correct(sched.as_mut(), self.stopped, boundary, None)?
+                            };
                             let mut meta = alloc::collections::BTreeMap::new();
                             meta.insert("phase".into(), MetaValue::Str(phase.into()));
                             meta.insert(
@@ -1205,6 +1323,15 @@ impl Schedule for GoNoGo {
                         progressed = true;
                     }
                 }
+                GngPhase::Consequence => {
+                    let started = self.phase_started.unwrap();
+                    if now - started >= self.outcome_duration - TIME_TOL {
+                        self.stopped += self.outcome_duration;
+                        self.phase = GngPhase::Iti;
+                        self.phase_started = Some(started + self.outcome_duration);
+                        progressed = true;
+                    }
+                }
                 GngPhase::Iti => {
                     let started = self.phase_started.unwrap();
                     if now - started >= self.iti - TIME_TOL {
@@ -1218,8 +1345,13 @@ impl Schedule for GoNoGo {
             }
         }
 
-        if let Some(out) = resolution_outcome {
+        if let Some(mut out) = resolution_outcome {
             if event.is_none() {
+                if self.pending_outcome_label == Some("incorrect") && self.miss_duration > 0.0 {
+                    // A late step can already be past the timeout.
+                    let phase = self.phase().into();
+                    out.meta.insert("phase".into(), MetaValue::Str(phase));
+                }
                 self.pending_outcome_label = None;
                 return Ok(out);
             }
@@ -1262,6 +1394,7 @@ impl Schedule for GoNoGo {
         };
         self.last_now = None;
         self.pending_outcome_label = None;
+        self.stopped = 0.0;
         if let Some(s) = self.correct_go_schedule.as_mut() {
             s.reset();
         }

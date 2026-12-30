@@ -579,7 +579,11 @@ fn build_go_no_go(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
                 p.opt_schedule("false_alarm")?,
                 p.opt_u64("seed")?,
             )?
-            .with_miss(p.opt_schedule("miss")?),
+            .with_miss(p.opt_schedule("miss")?)
+            .with_error_durations(
+                p.opt_f64("miss_duration")?.unwrap_or(0.0),
+                p.opt_f64("false_alarm_duration")?.unwrap_or(0.0),
+            )?,
         ),
         _ => return Err(unknown_type(ty)),
     };
