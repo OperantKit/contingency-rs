@@ -27,7 +27,8 @@
 //! # What has no spec form
 //!
 //! These return [`BridgeError::Unrepresentable`]: `Mult` / `Mix` with `BO`
-//! greater than zero, `Overlay` with a `target` other than `all` /
+//! greater than zero, `@components` (the engine changes components only
+//! after a reinforcer), `Overlay` with a `target` other than `all` /
 //! `changeover`, any other combinator parameter the spec has no key for,
 //! `Pctl` with a target other than `IRT`, `Adj` with target `delay` or
 //! `amount`, and the declaration form `MTS(samples=...)`.
@@ -216,6 +217,7 @@ pub fn to_spec(program: &Program, time_unit_seconds: f64) -> Result<Value> {
         return Err(config("the program has no operant schedule"));
     };
     check_program_blackout(program, schedule)?;
+    check_components(&program.program_annotations)?;
     let schedule = apply_program_decls(program, schedule.clone())?;
     let scope = algorithm_scope(&program.program_annotations, None)?;
     Translator { time_unit_seconds }.expr(&schedule, scope.as_ref())
@@ -532,6 +534,17 @@ fn fleshler_hoffman(kind: &str, scope: Option<&Scope>) -> Result<(Value, Value)>
 // Program-level declarations
 // -----------------------------------------------------------------------------
 
+/// Reject `@components`: the engine changes the components of `Mult` / `Mix`
+/// after each reinforcer, whatever it declares.
+fn check_components(annotations: &[Annotation]) -> Result<()> {
+    if annotations.iter().any(|a| a.keyword == "components") {
+        return Err(unrepresentable(
+            "@components: the engine changes components only after a reinforcer",
+        ));
+    }
+    Ok(())
+}
+
 /// Reject a program-level `BO` greater than zero that would apply to a
 /// `Mult` / `Mix` without its own `BO`.
 fn check_program_blackout(program: &Program, schedule: &ScheduleExpr) -> Result<()> {
@@ -773,6 +786,7 @@ impl Translator {
     fn expr(&self, node: &ScheduleExpr, scope: Option<&Scope>) -> Result<Value> {
         match node {
             ScheduleExpr::Annotated(a) => {
+                check_components(&a.annotations)?;
                 let inner = algorithm_scope(&a.annotations, scope)?;
                 self.expr(&a.expr, inner.as_ref())
             }
