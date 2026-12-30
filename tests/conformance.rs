@@ -313,6 +313,16 @@ fn compound_multiple_fr_fr() {
 }
 
 #[test]
+fn compound_multiple_limits() {
+    run_fixture("compound/multiple_limits_seeded_3.json");
+}
+
+#[test]
+fn compound_mixed_unobtained_cancel() {
+    run_fixture("compound/mixed_unobtained_cancel.json");
+}
+
+#[test]
 fn compound_multiple_component_duration() {
     run_fixture("compound/multiple_component_duration.json");
 }

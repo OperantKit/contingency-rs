@@ -30,10 +30,10 @@ use contingency::dsl::from_dsl_str;
 let schedule = from_dsl_str("@algorithm(\"fleshler-hoffman\", n=12, seed=42)\nConc(VI 30-s, VI 60-s, COD=2-s)")?;
 ```
 
-`Mult`・`Mix` の成分がいつ替わるかは `@components` で決めます。強化子の時間を除いて計るには `@reinforcer(clock_resume="post_consumption")` を足します。
+`Mult`・`Mix` の成分がいつ替わるかは `@components` で決めます。強化子の時間を除いて計るには `@reinforcer(clock_resume="post_consumption")` を足します。成分のあいだの暗期は `BO` で入れます。
 
 ```rust,ignore
-let schedule = from_dsl_str("@reinforcer(\"food\", duration=4-s, clock_resume=\"post_consumption\")\nMult(VI 30-s, EXT) @components(duration=60-s, order=\"random\")")?;
+let schedule = from_dsl_str("@reinforcer(\"food\", duration=4-s, clock_resume=\"post_consumption\")\nMult(VI 30-s, EXT, BO=10-s) @components(duration=60-s, order=\"random\")")?;
 ```
 
 `dsl` 機能を有効にして build すると、各バインディングも同じ文字列を受け取ります。
@@ -47,4 +47,4 @@ let schedule = from_dsl_str("@reinforcer(\"food\", duration=4-s, clock_resume=\"
 
 ## `dsl` 機能の制限
 
-`dsl` 機能には `std` が要ります。`dsl::from_dsl_str` が受け取るのは 1 つのスケジュール (`let` と宣言を含む) で、フェーズの列は受け取りません。エンジンが動かせないもの (たとえば成分のあいだのブラックアウトや、`@components` の `max_in_a_row`・`per_session`・`at_end`・`unobtained`) と、`PUNISH` の中で包みを重ねた書き方 (たとえば `(FR5 ResponseCost(amount=2)) ResponseCost(amount=3)`) はエラーになります。32 段 (`dsl::MAX_DEPTH`。`Alt`・`Conj` は成分 *n* 個を *n* - 1 段と数えます) より深い入れ子と、`let` と `Repeat` を書き下すとスケジュールが包みも含めて 100,000 個 (`dsl::MAX_SCHEDULES`) を超えるプログラムもエラーになります。受け付ける最も深いプログラムに要るスタックは、最適化なしの build で約 1.5 MB、release の build で約 130 KB です。`Pctl` の `window` と `@algorithm` の `n` には上限が無く、とても大きな数を書くとメモリが尽きて呼び出し元のプロセスが落ちます。信頼できない相手の文字列は渡さないでください。
+`dsl` 機能には `std` が要ります。`dsl::from_dsl_str` が受け取るのは 1 つのスケジュール (`let` と宣言を含む) で、フェーズの列は受け取りません。エンジンが動かせないもの (たとえば 0 より大きい `RD` や、ほかのスケジュールの中の `@components` の `per_session`) と、`PUNISH` の中で包みを重ねた書き方 (たとえば `(FR5 ResponseCost(amount=2)) ResponseCost(amount=3)`) はエラーになります。32 段 (`dsl::MAX_DEPTH`。`Alt`・`Conj` は成分 *n* 個を *n* - 1 段と数えます) より深い入れ子と、`let` と `Repeat` を書き下すとスケジュールが包みも含めて 100,000 個 (`dsl::MAX_SCHEDULES`) を超えるプログラムもエラーになります。受け付ける最も深いプログラムに要るスタックは、最適化なしの build で約 1.5 MB、release の build で約 130 KB です。`Pctl` の `window` と `@algorithm` の `n` には上限が無く、とても大きな数を書くとメモリが尽きて呼び出し元のプロセスが落ちます。信頼できない相手の文字列は渡さないでください。

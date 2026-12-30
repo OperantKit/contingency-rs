@@ -18,6 +18,19 @@ Kelleher, R. T., & Gollub, L. R. (1962). A review of positive
 conditioned reinforcement. *JEAB*, 5(4 Suppl), 543-597.
 https://doi.org/10.1901/jeab.1962.5-s543
 
+Lattal, K. A. (1972). Response-reinforcer independence and conventional
+extinction after fixed-interval and variable-interval schedules. *JEAB*,
+18(1), 133-140. https://doi.org/10.1901/jeab.1972.18-133
+
+Pinkston, J. W., & Foss, E. K. (2018). The role of response force on the
+persistence and structure of behavior during extinction. *JEAB*, 109(1),
+194-209. https://doi.org/10.1002/jeab.306
+
+Podlesnik, C. A., Jimenez-Gomez, C., Ward, R. D., & Shahan, T. A. (2006).
+Resistance to change of responding maintained by unsignaled delays to
+reinforcement: A response-bout analysis. *JEAB*, 85(3), 329-347.
+https://doi.org/10.1901/jeab.2006.47-05
+
 Reynolds, G. S. (1961). Behavioral contrast. *JEAB*, 4(1), 57-71.
 https://doi.org/10.1901/jeab.1961.4-57
 
@@ -52,7 +65,7 @@ clock goes back to 0, and the first component's clock runs from `now`.
 
 ## `Multiple` (`mult`)
 
-Components take turns, each with its own S^D. Two settings decide how, and a third leaves the reinforcers out of the times:
+Components take turns, each with its own S^D. The settings below decide how:
 
 - **When the component changes.** By default, reinforcement on the
   active component delivers a primary reinforcer and makes the next
@@ -86,10 +99,38 @@ Components take turns, each with its own S^D. Two settings decide how, and a thi
   the last, the unit of a second-order schedule). In nested `Multiple`
   schedules, set it on one of them only.
 
-The three settings are those of `Mixed` (`mix`) too: it takes turns in the
+- **How often a component is presented.** `max_in_a_row = m` limits the
+  random order: a component that has been presented `m` times in a row is
+  left out of the draw. `per_session = n` presents each component `n`
+  times. A random order then draws from the presentations that are left,
+  without replacement, the first one included; with both limits, a
+  component after which the rest could no longer be presented within
+  `m` is left out too. When all have been presented, no component is in
+  force, a response has no effect, and `meta` has `finished: true` instead
+  of `current_component`.
+- **What happens at the end of a component.** With `at_end = "finish"`, a
+  component whose time is over during a delay of reinforcement goes on
+  until the reinforcer is over, and the next period starts there
+  (Podlesnik et al., 2006). A delay means that the response requirement
+  has been met and the reinforcer comes without another response: the FT of
+  `tand VI FT`. An interval that has run out waits for a response and is
+  not a delay. The default `"cut"` ends the component at once. With
+  `unobtained = "cancel"`, a reinforcer that was set up and not obtained
+  is cancelled at the end, and the next interval starts with the next
+  presentation (Lattal, 1972); an interval still running goes on from
+  where it was. The default `"keep"` holds the reinforcer (Podlesnik et
+  al., 2006).
+- **What separates the components.** `blackout = b` puts a time of `b`
+  between two presentations, also of the same component, and none before
+  the first or after the last. Every clock stands still (Pinkston & Foss,
+  2018), a response is not passed on, and `meta` has `blackout: true`
+  instead of `current_component`. It follows the reinforcer when
+  `reinforcer_duration` leaves that out.
+
+All of these are settings of `Mixed` (`mix`) too: it takes turns in the
 same way, without an S^D. In contingency-dsl, `@components(duration=,
-order=)` and `@reinforcer(duration=, clock_resume="post_consumption")` set
-them.
+order=, max_in_a_row=, per_session=, at_end=, unobtained=)`, `BO=` and
+`@reinforcer(duration=, clock_resume="post_consumption")` set them.
 
 ### State
 
@@ -103,20 +144,33 @@ them.
 | `period_origin`, `periods_ended` | float, int (time-based changes: periods end at `period_origin + k * d`) |
 | `order` | cyclic, or random with a seeded generator |
 | `reinforcer_duration` | list[float]? (one per component) |
-| `until`, `left_out` | float, float (end of the last reinforcer; time of all reinforcers so far) |
+| `until`, `left_out` | float, float (end of the last reinforcer or blackout; time of all of them so far) |
+| `max_in_a_row`, `per_session` | int?, int? |
+| `at_end`, `unobtained` | cut or finish, keep or cancel |
+| `blackout` | float? |
+| `finished` | bool (every presentation of `per_session` is over) |
 
 ### Step pseudocode
 
 ```
 fn step(now, event):
     // monotonic + event validation
-    if now < until:                            // a reinforcer is presented
-        return Outcome::unreinforced_with_meta({"current_component": stimuli[active]})
-    now = now - left_out                       // 0 without reinforcer_duration
-    if component_duration is d:
-        while now >= (end = period_origin + (periods_ended + 1) * d):  // within TIME_TOL
+    loop:
+        if now < until:
+            if a blackout is in effect:
+                return Outcome::unreinforced_with_meta({"blackout": true})
+            return Outcome::unreinforced_with_meta({"current_component": stimuli[active]})
+        if finished:
+            return Outcome::unreinforced_with_meta({"finished": true})
+        clock = now - left_out                 // 0 without reinforcers and blackouts
+        if component_duration is d
+                and clock >= (end = period_origin + (periods_ended + 1) * d)  // within TIME_TOL
+                and not (at_end is finish and components[active] is delaying):
             periods_ended += 1
-            active = next()                    // clocks switch at `end`
+            change(end)
+        else:
+            break
+    now = clock
     inner = components[active].step(now, event)
     stim = stimuli[active]
     meta = dict(inner.meta)
@@ -125,17 +179,22 @@ fn step(now, event):
         if reinforcer_duration is r:
             until = real now + r[active]; left_out += r[active]
         if component_duration is None:
-            active = next()
+            change(now)
+        else if the time was over:             // kept by at_end = finish
+            change(now) at the next step, and count the periods from now
         return Outcome::reinforced_with_meta(inner.reinforcer, meta)
     return Outcome::unreinforced_with_meta(meta)
 ```
 
-where `next()` is `(active + 1) mod N` in the cyclic order and a uniform
-draw from `0..N` in the random order.
+`change(t)` cancels what is set up in the active component if `unobtained`
+is cancel, and sets `finished` after the last presentation. Otherwise it
+begins the blackout (`until` and `left_out` grow by `b`) and sets
+`active = next()`, whose clocks run from `t`. Here `next()` is `(active + 1) mod N` in the cyclic order and a uniform
+draw from `0..N` in the random order, within the limits above.
 
 ### Reset
 
-- `active = 0`
+- `active = 0` (drawn, in a random order with `per_session`), `finished = false`
 - Reset every component.
 - `last_now = None`
 - `period_origin = 0`, `periods_ended = 0`, `left_out = 0`; the random order starts again from its seed. An enclosing compound's restart at `now` sets `period_origin = now` and lets the random order go on; with `reinforcer_duration`, the clocks start when that reinforcer is over.
