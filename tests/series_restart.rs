@@ -1,4 +1,4 @@
-//! VR, RR, VT, RT and progressive ratio keep their series inside
+//! VR, RR, VT, RT, DeltaP and progressive ratio keep their series inside
 //! Alternative and Conjunctive.
 //!
 //! In a variable-ratio schedule reinforcements follow "a random series
@@ -10,8 +10,8 @@
 use contingency::helpers::fleshler_hoffman::generate_ratios;
 use contingency::helpers::py_random::PyRandom;
 use contingency::schedules::{
-    arithmetic, Alternative, Chained, Conjunctive, Mixed, Multiple, ProgressiveRatio, SecondOrder,
-    Tandem, EXT, FR, RR, RT, VR, VT,
+    arithmetic, Alternative, Chained, Conjunctive, DeltaP, Mixed, Multiple, ProgressiveRatio,
+    SecondOrder, Tandem, EXT, FR, RR, RT, VR, VT,
 };
 use contingency::{ResponseEvent, Schedule};
 
@@ -238,4 +238,55 @@ fn reset_still_replays_from_the_first_value() {
         s.reset();
         assert_eq!(reinforced_at(s.as_mut(), 500), first);
     }
+}
+
+/// The step numbers, four per cycle of `DeltaP`, that `s` reinforces when
+/// every `every`-th step has a response.
+fn reinforced_steps(s: &mut dyn Schedule, n: u32, every: u32) -> Vec<u32> {
+    (0..=n)
+        .filter(|&i| {
+            let t = f64::from(i) * 0.25;
+            let event = ResponseEvent::new(t);
+            s.step(t, (i % every == 0).then_some(&event))
+                .unwrap()
+                .reinforced
+        })
+        .collect()
+}
+
+#[test]
+fn an_out_of_reach_alternative_leaves_delta_p_as_it_is() {
+    let delta_p = || -> Boxed { Box::new(DeltaP::new(1.0, 0.6, 0.2, Some(11)).unwrap()) };
+    // Responses in some cycles only, also on the step that ends a cycle.
+    for every in [3, 6, 8] {
+        let want = reinforced_steps(delta_p().as_mut(), 4000, every);
+        assert!(want.len() > 100);
+        for mut s in [
+            alt(delta_p(), fr(OUT_OF_REACH)),
+            alt(fr(OUT_OF_REACH), delta_p()),
+            alt(alt(delta_p(), fr(OUT_OF_REACH)), Box::new(EXT::new())),
+        ] {
+            assert_eq!(reinforced_steps(s.as_mut(), 4000, every), want);
+        }
+    }
+}
+
+#[test]
+fn delta_p_times_its_cycle_from_the_reinforcer_of_the_other_component() {
+    // p_r = 0 and p_nor = 1: a cycle is reinforced iff it has no response.
+    let mut s = alt(
+        fr(1),
+        Box::new(DeltaP::new(1.0, 0.0, 1.0, Some(3)).unwrap()),
+    );
+    let mut reinforced = Vec::new();
+    for i in 0..=16 {
+        let t = f64::from(i) * 0.25;
+        let event = ResponseEvent::new(t);
+        // FR 1 delivers at 0.5, in the middle of the first cycle.
+        if s.step(t, (i == 2).then_some(&event)).unwrap().reinforced {
+            reinforced.push(t);
+        }
+    }
+    // The response belongs to the reinforcer, not to the new cycle.
+    assert_eq!(reinforced, [0.5, 1.5, 2.5, 3.5]);
 }

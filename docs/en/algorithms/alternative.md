@@ -63,6 +63,9 @@ reinforcer:
   ("a random series of ratios", chapter 2). RR goes on with its draws.
 - VT and RT take the next interval of their series and time it from the
   next step.
+- DeltaP goes on with its draws and times its next cycle from `now`. A
+  response on the step of the reinforcer counts in that cycle only when
+  DeltaP itself reinforced; otherwise it earned the reinforcer.
 - Progressive ratio: its own reinforcer raises the requirement; after a
   reinforcer of the other component the requirement stays. Either way the
   count starts again from the reinforcer.

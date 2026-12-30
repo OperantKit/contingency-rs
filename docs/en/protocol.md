@@ -114,7 +114,8 @@ one they have already drawn if `reinforced` (they reinforced on their
 last step, or have not been stepped since they were built, reset or
 restarted), the next one otherwise. VR, VT and RT go on with their series
 in the same way, and RR goes on with its draws; VT and RT time the interval
-from the next step. A progressive ratio keeps its requirement, which only
+from the next step. DeltaP goes on with its draws and times its next cycle
+from `now`. A progressive ratio keeps its requirement, which only
 its own reinforcers raise, and counts it from `now`.
 `Alternative`, `Conjunctive`, `Concurrent`, `Multiple`, `Mixed`,
 `Chained`, `Tandem`, `SecondOrder`, `Overlay`, `Interpolate`, `Timeout`

@@ -58,7 +58,8 @@ pub trait Schedule: Send {
     /// the clock goes on: the interval already drawn if `reinforced`,
     /// the next one otherwise. VR, VT and RT go on with their series in
     /// the same way and RR goes on with its draws; VT and RT time the
-    /// interval from the next step. A progressive ratio keeps its
+    /// interval from the next step. DeltaP goes on with its draws and
+    /// times its next cycle from `now`. A progressive ratio keeps its
     /// requirement, which only its own reinforcers raise, and counts it
     /// from the reinforcer. The compounds (Alternative, Conjunctive,
     /// Concurrent, Multiple, Mixed, Chained, Tandem, SecondOrder,

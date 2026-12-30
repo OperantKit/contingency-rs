@@ -102,6 +102,8 @@ fn probability(name: &str, value: f64) -> Result<f64> {
 ///
 /// [`Self::reset`] restores the RNG to the state it had at construction,
 /// so the draw sequence replays bit-identically, also without a seed.
+/// [`Schedule::restart`] goes on with the draws and times the next cycle
+/// from the reinforcer.
 #[derive(Debug, Clone)]
 pub struct DeltaP {
     interval: f64,
@@ -238,6 +240,16 @@ impl Schedule for DeltaP {
         self.start = None;
         self.cycle = 0;
         self.responded = false;
+        self.last_now = None;
+    }
+
+    /// Go on with the draws and time the next cycle from `now`. After its
+    /// own reinforcer (`reinforced`) a response on that step already
+    /// belongs to the next cycle; otherwise it earned the reinforcer.
+    fn restart(&mut self, now: f64, reinforced: bool) {
+        self.start = Some(now);
+        self.cycle = 0;
+        self.responded &= reinforced;
         self.last_now = None;
     }
 }
