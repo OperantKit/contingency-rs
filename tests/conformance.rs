@@ -313,6 +313,16 @@ fn compound_multiple_fr_fr() {
 }
 
 #[test]
+fn compound_multiple_component_duration() {
+    run_fixture("compound/multiple_component_duration.json");
+}
+
+#[test]
+fn compound_mixed_random_order_seeded_7() {
+    run_fixture("compound/mixed_random_order_seeded_7.json");
+}
+
+#[test]
 fn compound_multiple_reinforcer_duration() {
     run_fixture("compound/multiple_reinforcer_duration.json");
 }

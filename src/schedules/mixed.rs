@@ -11,7 +11,10 @@
 //! receives `(now, event)`, and each component runs on its own clock
 //! that stops while it is inactive (as in [`Multiple`](super::Multiple)).
 //! On reinforcement the active index advances (wrapping to 0 after the
-//! last component).
+//! last component). As in `Multiple`, components can change by time
+//! instead ([`Mixed::with_component_duration`]), follow each other at
+//! random ([`Mixed::with_random_order`]), and leave the time of the
+//! reinforcers out ([`Mixed::with_reinforcer_duration`]).
 //!
 //! # References
 //!
@@ -22,11 +25,11 @@
 use crate::prelude::*;
 
 use alloc::collections::BTreeMap;
+use core::fmt;
 
 use crate::errors::ContingencyError;
-use crate::helpers::checks::{check_event, check_time};
 use crate::schedule::Schedule;
-use crate::schedules::sequence::ComponentClocks;
+use crate::schedules::sequence::Alternation;
 use crate::types::{MetaValue, Outcome, ResponseEvent};
 use crate::Result;
 
@@ -37,19 +40,14 @@ use crate::Result;
 /// is active at a time. The active index is exposed as
 /// `Outcome.meta["current_component"] = Int(index)`.
 pub struct Mixed {
-    components: Vec<Box<dyn Schedule>>,
-    active: usize,
-    last_now: Option<f64>,
-    clocks: ComponentClocks,
+    alternation: Alternation,
 }
 
-impl core::fmt::Debug for Mixed {
-    fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
-        f.debug_struct("Mixed")
-            .field("n_components", &self.components.len())
-            .field("active", &self.active)
-            .field("last_now", &self.last_now)
-            .finish()
+impl fmt::Debug for Mixed {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        let mut out = f.debug_struct("Mixed");
+        self.alternation.debug_fields(&mut out);
+        out.finish()
     }
 }
 
@@ -62,92 +60,110 @@ impl Mixed {
                 components.len()
             )));
         }
-        let clocks = ComponentClocks::new(components.len());
         Ok(Self {
-            components,
-            active: 0,
-            last_now: None,
-            clocks,
+            alternation: Alternation::new(components),
         })
     }
 
     /// Number of component schedules.
     pub fn n_components(&self) -> usize {
-        self.components.len()
+        self.alternation.n_components()
     }
 
     /// Index of the currently active component.
     pub fn active_index(&self) -> usize {
-        self.active
+        self.alternation.active_index()
+    }
+
+    /// Change components every `duration` time units instead of after
+    /// each reinforcement, as
+    /// [`Multiple::with_component_duration`](super::Multiple::with_component_duration)
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] unless `duration` is finite
+    /// and positive.
+    pub fn with_component_duration(mut self, duration: f64) -> Result<Self> {
+        self.alternation.set_component_duration(duration)?;
+        Ok(self)
+    }
+
+    /// Choose each next component at random, as
+    /// [`Multiple::with_random_order`](super::Multiple::with_random_order)
+    /// does.
+    pub fn with_random_order(mut self, seed: Option<u64>) -> Self {
+        self.alternation.set_random_order(seed);
+        self
+    }
+
+    /// Stop the clocks of the schedule for `duration` after each
+    /// reinforcer it delivers, as
+    /// [`Multiple::with_reinforcer_duration`](super::Multiple::with_reinforcer_duration)
+    /// does.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] unless `duration` is finite
+    /// and not negative.
+    pub fn with_reinforcer_duration(self, duration: f64) -> Result<Self> {
+        let n = self.n_components();
+        self.with_reinforcer_durations(vec![duration; n])
+    }
+
+    /// [`Mixed::with_reinforcer_duration`] with one duration per component.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] unless there is one duration
+    /// per component, each finite and not negative.
+    pub fn with_reinforcer_durations(mut self, durations: Vec<f64>) -> Result<Self> {
+        self.alternation.set_reinforcer_durations(durations)?;
+        Ok(self)
+    }
+
+    /// Time units each component stays in force, if components change
+    /// by time.
+    pub fn component_duration(&self) -> Option<f64> {
+        self.alternation.component_duration()
+    }
+
+    /// Whether the next component is chosen at random.
+    pub fn is_random_order(&self) -> bool {
+        self.alternation.is_random_order()
+    }
+
+    /// How long the clocks stop after a reinforcer of each component, if
+    /// they do.
+    pub fn reinforcer_durations(&self) -> Option<&[f64]> {
+        self.alternation.reinforcer_durations()
     }
 }
 
 impl Schedule for Mixed {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
-        self.last_now = Some(now);
-
-        let current = self.active;
-        let inner = self
-            .clocks
-            .step(current, self.components[current].as_mut(), now, event)?;
-
-        let mut meta = inner.meta.clone();
-        meta.insert(
+        let (index, mut outcome) = self.alternation.step(now, event)?;
+        outcome.meta.insert(
             "current_component".to_string(),
-            MetaValue::Int(current as i64),
+            MetaValue::Int(index as i64),
         );
-
-        if inner.reinforced {
-            let next = (self.active + 1) % self.components.len();
-            self.clocks.deliver(now);
-            self.clocks.switch(&mut self.components, current, next, now);
-            self.active = next;
-            return Ok(Outcome {
-                reinforced: true,
-                reinforcer: inner.reinforcer,
-                meta,
-            });
-        }
-        Ok(Outcome {
-            reinforced: false,
-            reinforcer: None,
-            meta,
-        })
+        Ok(outcome)
     }
 
     fn state(&self) -> BTreeMap<String, MetaValue> {
-        let mut state = BTreeMap::new();
-        state.insert(
-            "active_index".to_string(),
-            MetaValue::Int(self.active as i64),
-        );
-        state
+        self.alternation.state()
     }
 
     fn reset(&mut self) {
-        self.active = 0;
-        self.last_now = None;
-        self.clocks.reset();
-        for c in self.components.iter_mut() {
-            c.reset();
-        }
+        self.alternation.reset();
     }
 
     fn restart(&mut self, now: f64, _reinforced: bool) {
-        self.active = 0;
-        self.last_now = None;
-        self.clocks.restart(&mut self.components, now);
+        self.alternation.restart(now);
     }
 
     fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        self.clocks.activate(
-            self.active,
-            self.components[self.active].as_mut(),
-            now,
-            since_reinforcer,
-        );
+        self.alternation.activate(now, since_reinforcer);
     }
 }
 

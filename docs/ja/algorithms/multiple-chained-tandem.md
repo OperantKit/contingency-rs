@@ -70,6 +70,10 @@ Ferster & Skinner, 1957)。自分の時計を始めるスケジュール (FT・V
   または完了しても強化子が出ない `Multiple` (最後でないリンク、二次スケジュールの単位) では使わないこと。
   `Multiple` を入れ子にするときは、どれか 1 つだけに与える。
 
+この 3 つの設定は `Mixed` (`mix`) にもある。`Mixed` は S^D が無いだけで、交替のしかたは同じ。
+contingency-dsl では、`@components(duration=, order=)` と
+`@reinforcer(duration=, clock_resume="post_consumption")` で指定する。
+
 ### 状態
 
 | 名前 | 型 |

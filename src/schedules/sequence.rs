@@ -261,8 +261,14 @@ impl ComponentClocks {
 /// Experimental Analysis of Behavior*, 4(1), 57-71.
 /// <https://doi.org/10.1901/jeab.1961.4-57>
 pub struct Multiple {
-    components: Vec<Box<dyn Schedule>>,
+    alternation: Alternation,
     stimuli: Vec<String>,
+}
+
+/// What [`Multiple`] and [`Mixed`](super::Mixed) share: which component is
+/// in force, and when it changes.
+pub(crate) struct Alternation {
+    components: Vec<Box<dyn Schedule>>,
     active_index: usize,
     last_now: Option<f64>,
     clocks: ComponentClocks,
@@ -281,15 +287,10 @@ pub struct Multiple {
 
 impl fmt::Debug for Multiple {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
-        f.debug_struct("Multiple")
-            .field("n_components", &self.components.len())
-            .field("stimuli", &self.stimuli)
-            .field("active_index", &self.active_index)
-            .field("last_now", &self.last_now)
-            .field("component_duration", &self.component_duration)
-            .field("random_order", &self.order.is_some())
-            .field("reinforcer_durations", &self.reinforcer_durations())
-            .finish()
+        let mut out = f.debug_struct("Multiple");
+        out.field("stimuli", &self.stimuli);
+        self.alternation.debug_fields(&mut out);
+        out.finish()
     }
 }
 
@@ -307,34 +308,25 @@ impl Multiple {
     pub fn new(components: Vec<Box<dyn Schedule>>, stimuli: Option<Vec<String>>) -> Result<Self> {
         validate_components(&components)?;
         let stimuli = validate_stimuli(stimuli, components.len())?;
-        let clocks = ComponentClocks::new(components.len());
         Ok(Self {
-            components,
+            alternation: Alternation::new(components),
             stimuli,
-            active_index: 0,
-            last_now: None,
-            clocks,
-            component_duration: None,
-            period_origin: 0.0,
-            periods_ended: 0,
-            order: None,
-            presentation: None,
         })
     }
 
     /// The active component index.
     pub fn active_index(&self) -> usize {
-        self.active_index
+        self.alternation.active_index
     }
 
     /// Total number of components.
     pub fn n_components(&self) -> usize {
-        self.components.len()
+        self.alternation.components.len()
     }
 
     /// Stimulus label of the currently active component.
     pub fn current_stimulus(&self) -> &str {
-        &self.stimuli[self.active_index]
+        &self.stimuli[self.active_index()]
     }
 
     /// Change components every `duration` time units instead of after
@@ -356,12 +348,7 @@ impl Multiple {
     /// Returns [`ContingencyError::Config`] unless `duration` is finite
     /// and positive.
     pub fn with_component_duration(mut self, duration: f64) -> Result<Self> {
-        if !(duration.is_finite() && duration > 0.0) {
-            return Err(ContingencyError::Config(format!(
-                "component_duration must be finite and > 0, got {duration}"
-            )));
-        }
-        self.component_duration = Some(duration);
+        self.alternation.set_component_duration(duration)?;
         Ok(self)
     }
 
@@ -376,7 +363,7 @@ impl Multiple {
     ///
     /// `seed` pins the order; [`Schedule::reset`] replays it.
     pub fn with_random_order(mut self, seed: Option<u64>) -> Self {
-        self.order = Some(RandomOrder::new(seed));
+        self.alternation.set_random_order(seed);
         self
     }
 
@@ -407,7 +394,7 @@ impl Multiple {
     /// Returns [`ContingencyError::Config`] unless `duration` is finite
     /// and not negative.
     pub fn with_reinforcer_duration(self, duration: f64) -> Result<Self> {
-        let n = self.components.len();
+        let n = self.n_components();
         self.with_reinforcer_durations(vec![duration; n])
     }
 
@@ -420,41 +407,29 @@ impl Multiple {
     /// Returns [`ContingencyError::Config`] unless there is one duration
     /// per component, each finite and not negative.
     pub fn with_reinforcer_durations(mut self, durations: Vec<f64>) -> Result<Self> {
-        if durations.len() != self.components.len() {
-            return Err(ContingencyError::Config(format!(
-                "reinforcer_duration has {} values for {} components",
-                durations.len(),
-                self.components.len()
-            )));
-        }
-        if let Some(bad) = durations.iter().find(|d| !(d.is_finite() && **d >= 0.0)) {
-            return Err(ContingencyError::Config(format!(
-                "reinforcer_duration must be finite and >= 0, got {bad}"
-            )));
-        }
-        self.presentation = Some(Presentation::new(durations));
+        self.alternation.set_reinforcer_durations(durations)?;
         Ok(self)
     }
 
     /// How long the clocks stop after a reinforcer of each component, if
     /// they do.
     pub fn reinforcer_durations(&self) -> Option<&[f64]> {
-        self.presentation.as_ref().map(|p| p.durations.as_slice())
+        self.alternation.reinforcer_durations()
     }
 
     /// Time units each component stays in force, if components change
     /// by time.
     pub fn component_duration(&self) -> Option<f64> {
-        self.component_duration
+        self.alternation.component_duration()
     }
 
     /// Whether the next component is chosen at random.
     pub fn is_random_order(&self) -> bool {
-        self.order.is_some()
+        self.alternation.is_random_order()
     }
 }
 
-/// The clock of a [`Multiple`] that leaves out the time during which a
+/// The clock of an [`Alternation`] that leaves out the time during which a
 /// reinforcer is presented.
 #[derive(Debug, Clone)]
 struct Presentation {
@@ -520,7 +495,7 @@ impl Presentation {
     }
 }
 
-/// Random choice of the next [`Multiple`] component.
+/// Random choice of the next component.
 #[derive(Debug, Clone)]
 struct RandomOrder {
     seed: Option<u64>,
@@ -544,7 +519,86 @@ impl RandomOrder {
     }
 }
 
-impl Multiple {
+impl Alternation {
+    /// The caller checks the number of components.
+    pub(crate) fn new(components: Vec<Box<dyn Schedule>>) -> Self {
+        let clocks = ComponentClocks::new(components.len());
+        Self {
+            components,
+            active_index: 0,
+            last_now: None,
+            clocks,
+            component_duration: None,
+            period_origin: 0.0,
+            periods_ended: 0,
+            order: None,
+            presentation: None,
+        }
+    }
+
+    pub(crate) fn active_index(&self) -> usize {
+        self.active_index
+    }
+
+    pub(crate) fn n_components(&self) -> usize {
+        self.components.len()
+    }
+
+    /// See [`Multiple::with_component_duration`].
+    pub(crate) fn set_component_duration(&mut self, duration: f64) -> Result<()> {
+        if !(duration.is_finite() && duration > 0.0) {
+            return Err(ContingencyError::Config(format!(
+                "component_duration must be finite and > 0, got {duration}"
+            )));
+        }
+        self.component_duration = Some(duration);
+        Ok(())
+    }
+
+    /// See [`Multiple::with_random_order`].
+    pub(crate) fn set_random_order(&mut self, seed: Option<u64>) {
+        self.order = Some(RandomOrder::new(seed));
+    }
+
+    /// See [`Multiple::with_reinforcer_durations`].
+    pub(crate) fn set_reinforcer_durations(&mut self, durations: Vec<f64>) -> Result<()> {
+        if durations.len() != self.components.len() {
+            return Err(ContingencyError::Config(format!(
+                "reinforcer_duration has {} values for {} components",
+                durations.len(),
+                self.components.len()
+            )));
+        }
+        if let Some(bad) = durations.iter().find(|d| !(d.is_finite() && **d >= 0.0)) {
+            return Err(ContingencyError::Config(format!(
+                "reinforcer_duration must be finite and >= 0, got {bad}"
+            )));
+        }
+        self.presentation = Some(Presentation::new(durations));
+        Ok(())
+    }
+
+    pub(crate) fn component_duration(&self) -> Option<f64> {
+        self.component_duration
+    }
+
+    pub(crate) fn is_random_order(&self) -> bool {
+        self.order.is_some()
+    }
+
+    pub(crate) fn reinforcer_durations(&self) -> Option<&[f64]> {
+        self.presentation.as_ref().map(|p| p.durations.as_slice())
+    }
+
+    pub(crate) fn debug_fields(&self, out: &mut fmt::DebugStruct<'_, '_>) {
+        out.field("n_components", &self.components.len())
+            .field("active_index", &self.active_index)
+            .field("last_now", &self.last_now)
+            .field("component_duration", &self.component_duration)
+            .field("random_order", &self.is_random_order())
+            .field("reinforcer_durations", &self.reinforcer_durations());
+    }
+
     /// Make `index` the active component, stopping the leaving
     /// component's clock at `now`.
     fn enter(&mut self, index: usize, now: f64) {
@@ -585,46 +639,41 @@ impl Multiple {
             self.enter(next, end);
         }
     }
-}
 
-impl Schedule for Multiple {
-    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
+    /// Step the component in force. Returns its index with the outcome.
+    pub(crate) fn step(
+        &mut self,
+        now: f64,
+        event: Option<&ResponseEvent>,
+    ) -> Result<(usize, Outcome)> {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
         self.last_now = Some(now);
         if self.presentation.as_ref().is_some_and(|p| p.is_on(now)) {
-            let mut meta = BTreeMap::new();
-            meta.insert(
-                "current_component".to_string(),
-                MetaValue::Str(self.stimuli[self.active_index].clone()),
-            );
-            return Ok(Outcome {
+            let nothing = Outcome {
                 reinforced: false,
                 reinforcer: None,
-                meta,
-            });
+                meta: BTreeMap::new(),
+            };
+            return Ok((self.active_index, nothing));
         }
         let clock = self.clock(now);
         self.change_by_time(clock);
 
-        let stim_before = self.stimuli[self.active_index].clone();
-        let mut inner = self.clocks.step(
-            self.active_index,
-            self.components[self.active_index].as_mut(),
-            clock,
-            event,
-        )?;
+        let index = self.active_index;
+        let mut inner = self
+            .clocks
+            .step(index, self.components[index].as_mut(), clock, event)?;
         if let Some(r) = inner.reinforcer.as_mut() {
             r.time = now;
         }
-
         if inner.reinforced {
             // Primary reinforcement; unless components change by time,
             // the next component is in force from the next step.
             let mut presented = 0.0;
             if let Some(p) = self.presentation.as_mut() {
-                p.deliver(self.active_index, now);
-                presented = p.durations[self.active_index];
+                p.deliver(index, now);
+                presented = p.durations[index];
             }
             // The next component starts when the reinforcer is over.
             self.clocks.deliver(clock - presented);
@@ -632,25 +681,13 @@ impl Schedule for Multiple {
                 let next = self.next_index();
                 self.enter(next, clock);
             }
-            let mut meta = inner.meta.clone();
-            meta.insert("current_component".to_string(), MetaValue::Str(stim_before));
-            return Ok(Outcome {
-                reinforced: true,
-                reinforcer: inner.reinforcer,
-                meta,
-            });
+        } else {
+            inner.reinforcer = None;
         }
-
-        let mut meta = inner.meta.clone();
-        meta.insert("current_component".to_string(), MetaValue::Str(stim_before));
-        Ok(Outcome {
-            reinforced: false,
-            reinforcer: None,
-            meta,
-        })
+        Ok((index, inner))
     }
 
-    fn state(&self) -> BTreeMap<String, MetaValue> {
+    pub(crate) fn state(&self) -> BTreeMap<String, MetaValue> {
         let mut state = BTreeMap::new();
         state.insert(
             "active_index".to_string(),
@@ -674,7 +711,7 @@ impl Schedule for Multiple {
         state
     }
 
-    fn reset(&mut self) {
+    pub(crate) fn reset(&mut self) {
         self.active_index = 0;
         self.last_now = None;
         self.period_origin = 0.0;
@@ -693,7 +730,7 @@ impl Schedule for Multiple {
 
     /// The random order, if any, goes on from where it was: a restart
     /// starts the next cycle, not the same sequence again.
-    fn restart(&mut self, now: f64, _reinforced: bool) {
+    pub(crate) fn restart(&mut self, now: f64) {
         self.active_index = 0;
         self.last_now = None;
         if let Some(p) = self.presentation.as_mut() {
@@ -708,7 +745,7 @@ impl Schedule for Multiple {
         self.clocks.restart(&mut self.components, clock);
     }
 
-    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+    pub(crate) fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
         let index = self.active_index;
         let mut since_reinforcer = since_reinforcer;
         if let Some(p) = self.presentation.as_mut() {
@@ -723,6 +760,33 @@ impl Schedule for Multiple {
             clock,
             since_reinforcer,
         );
+    }
+}
+
+impl Schedule for Multiple {
+    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
+        let (index, mut outcome) = self.alternation.step(now, event)?;
+        outcome.meta.insert(
+            "current_component".to_string(),
+            MetaValue::Str(self.stimuli[index].clone()),
+        );
+        Ok(outcome)
+    }
+
+    fn state(&self) -> BTreeMap<String, MetaValue> {
+        self.alternation.state()
+    }
+
+    fn reset(&mut self) {
+        self.alternation.reset();
+    }
+
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.alternation.restart(now);
+    }
+
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.alternation.activate(now, since_reinforcer);
     }
 }
 

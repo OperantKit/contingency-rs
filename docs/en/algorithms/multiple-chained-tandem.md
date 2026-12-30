@@ -86,6 +86,11 @@ Components take turns, each with its own S^D. Two settings decide how, and a thi
   the last, the unit of a second-order schedule). In nested `Multiple`
   schedules, set it on one of them only.
 
+The three settings are those of `Mixed` (`mix`) too: it takes turns in the
+same way, without an S^D. In contingency-dsl, `@components(duration=,
+order=)` and `@reinforcer(duration=, clock_resume="post_consumption")` set
+them.
+
 ### State
 
 | Name | Type |

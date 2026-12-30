@@ -41,7 +41,7 @@
 //!   decides which component wins a tie on one tick). This needs the
 //!   `std` feature; a build without `std` reads an object's keys in
 //!   ascending order.
-//! * `Multiple` optionally takes `component_duration` (components change
+//! * `Multiple` and `Mixed` optionally take `component_duration` (components change
 //!   every that many time units instead of after each reinforcement;
 //!   [`Multiple::with_component_duration`]) and `order`, `"cyclic"`
 //!   (default) or `"random"` ([`Multiple::with_random_order`]); `seed`
@@ -411,44 +411,81 @@ fn build_pair(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
     Ok(schedule)
 }
 
+/// How the components of `Multiple` and `Mixed` alternate.
+struct AlternationParams {
+    component_duration: Option<f64>,
+    /// One value for every component, or one per component.
+    reinforcer_duration: Option<Vec<f64>>,
+    /// `Some(seed)` for the random order.
+    random_order: Option<Option<u64>>,
+}
+
+fn alternation_params(p: &Params<'_>, components: usize) -> Result<AlternationParams> {
+    let ty = p.ty;
+    let reinforcer_duration = match p.get("reinforcer_duration") {
+        None => None,
+        Some(v) => {
+            let durations = match (v.as_f64(), v.as_array()) {
+                (Some(duration), _) => Some(vec![duration; components]),
+                (None, Some(list)) => list.iter().map(Value::as_f64).collect(),
+                (None, None) => None,
+            };
+            Some(durations.ok_or_else(|| {
+                p.wrong_type("reinforcer_duration", "a number or an array of numbers", v)
+            })?)
+        }
+    };
+    let seed = p.opt_u64("seed")?;
+    let random_order = match p.opt_str("order")?.unwrap_or("cyclic") {
+        "cyclic" if seed.is_some() => {
+            return Err(config(format!("{ty}.seed needs order \"random\"")))
+        }
+        "cyclic" => None,
+        "random" => Some(seed),
+        other => {
+            return Err(config(format!(
+                "{ty}.order must be \"cyclic\" or \"random\", got {other:?}"
+            )))
+        }
+    };
+    Ok(AlternationParams {
+        component_duration: p.opt_f64("component_duration")?,
+        reinforcer_duration,
+        random_order,
+    })
+}
+
 fn build_multiple(p: &Params<'_>) -> Result<Multiple> {
     let mut mult = Multiple::new(
         p.req_schedule_list("components")?,
         p.opt_str_vec("stimuli")?,
     )?;
-    if let Some(duration) = p.opt_f64("component_duration")? {
+    let params = alternation_params(p, mult.n_components())?;
+    if let Some(duration) = params.component_duration {
         mult = mult.with_component_duration(duration)?;
     }
-    mult = match p.get("reinforcer_duration") {
-        None => mult,
-        Some(v) => match (v.as_f64(), v.as_array()) {
-            (Some(duration), _) => mult.with_reinforcer_duration(duration)?,
-            (None, Some(list)) => {
-                let durations: Option<Vec<f64>> = list.iter().map(Value::as_f64).collect();
-                mult.with_reinforcer_durations(durations.ok_or_else(|| {
-                    p.wrong_type("reinforcer_duration", "a number or an array of numbers", v)
-                })?)?
-            }
-            (None, None) => {
-                return Err(p.wrong_type(
-                    "reinforcer_duration",
-                    "a number or an array of numbers",
-                    v,
-                ))
-            }
-        },
-    };
-    let seed = p.opt_u64("seed")?;
-    match p.opt_str("order")?.unwrap_or("cyclic") {
-        "cyclic" if seed.is_some() => {
-            Err(config("Multiple.seed needs order \"random\"".to_string()))
-        }
-        "cyclic" => Ok(mult),
-        "random" => Ok(mult.with_random_order(seed)),
-        other => Err(config(format!(
-            "Multiple.order must be \"cyclic\" or \"random\", got {other:?}"
-        ))),
+    if let Some(durations) = params.reinforcer_duration {
+        mult = mult.with_reinforcer_durations(durations)?;
     }
+    if let Some(seed) = params.random_order {
+        mult = mult.with_random_order(seed);
+    }
+    Ok(mult)
+}
+
+fn build_mixed(p: &Params<'_>) -> Result<Mixed> {
+    let mut mixed = Mixed::new(p.req_schedule_list("components")?)?;
+    let params = alternation_params(p, mixed.n_components())?;
+    if let Some(duration) = params.component_duration {
+        mixed = mixed.with_component_duration(duration)?;
+    }
+    if let Some(durations) = params.reinforcer_duration {
+        mixed = mixed.with_reinforcer_durations(durations)?;
+    }
+    if let Some(seed) = params.random_order {
+        mixed = mixed.with_random_order(seed);
+    }
+    Ok(mixed)
 }
 
 /// A type that holds a list of schedules.
@@ -457,7 +494,7 @@ fn build_list(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
     let ty = p.ty;
     let schedule: Box<dyn Schedule> = match ty {
         "Multiple" => Box::new(build_multiple(p)?),
-        "Mixed" => Box::new(Mixed::new(p.req_schedule_list("components")?)?),
+        "Mixed" => Box::new(build_mixed(p)?),
         "Chained" => Box::new(Chained::new(
             p.req_schedule_list("components")?,
             p.opt_str_vec("stimuli")?,

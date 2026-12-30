@@ -30,6 +30,12 @@ use contingency::dsl::from_dsl_str;
 let schedule = from_dsl_str("@algorithm(\"fleshler-hoffman\", n=12, seed=42)\nConc(VI 30-s, VI 60-s, COD=2-s)")?;
 ```
 
+`@components` says when the components of `Mult` or `Mix` change, and `@reinforcer(clock_resume="post_consumption")` leaves the time of the reinforcers out:
+
+```rust,ignore
+let schedule = from_dsl_str("@reinforcer(\"food\", duration=4-s, clock_resume=\"post_consumption\")\nMult(VI 30-s, EXT) @components(duration=60-s, order=\"random\")")?;
+```
+
 The bindings take the same text when the library is built with the `dsl` feature:
 
 | Host | Call | Rejected text |
@@ -41,4 +47,4 @@ The bindings take the same text when the library is built with the `dsl` feature
 
 ## Limits of the `dsl` feature
 
-The `dsl` feature needs `std`. `dsl::from_dsl_str` takes one schedule (with its `let` bindings and declarations), not a phase sequence, and returns an error for what the engine does not run (for example a blackout between components) and for nested wrappers inside `PUNISH` (for example `(FR5 ResponseCost(amount=2)) ResponseCost(amount=3)`). It also rejects a program nested deeper than 32 levels (`dsl::MAX_DEPTH`; an `Alt` or `Conj` of *n* components counts as *n* - 1 levels) and one of more than 100,000 schedules, wrappers included, once `let` and `Repeat` are written out (`dsl::MAX_SCHEDULES`). An unoptimized build needs about 1.5 MB of stack for the deepest program it accepts; a release build about 130 KB. A very large `window` of `Pctl` or `n` of `@algorithm` is not limited and can exhaust memory, which ends the host process; do not pass text from untrusted sources.
+The `dsl` feature needs `std`. `dsl::from_dsl_str` takes one schedule (with its `let` bindings and declarations), not a phase sequence, and returns an error for what the engine does not run (for example a blackout between components, or `max_in_a_row`, `per_session`, `at_end` and `unobtained` of `@components`) and for nested wrappers inside `PUNISH` (for example `(FR5 ResponseCost(amount=2)) ResponseCost(amount=3)`). It also rejects a program nested deeper than 32 levels (`dsl::MAX_DEPTH`; an `Alt` or `Conj` of *n* components counts as *n* - 1 levels) and one of more than 100,000 schedules, wrappers included, once `let` and `Repeat` are written out (`dsl::MAX_SCHEDULES`). An unoptimized build needs about 1.5 MB of stack for the deepest program it accepts; a release build about 130 KB. A very large `window` of `Pctl` or `n` of `@algorithm` is not limited and can exhaust memory, which ends the host process; do not pass text from untrusted sources.

@@ -20,6 +20,16 @@
 //! * Values the DSL fixes but the spec defaults differently are written
 //!   explicitly: `Percentile.direction` (`below` when the DSL names none)
 //!   and the `iti` of `MatchingToSample` / `GoNoGo`.
+//! * `@components(duration=, order=)` is written on its `Mult` or `Mix` as
+//!   `component_duration` and `order` (`"random"`; `"fixed"` is the
+//!   default, `cyclic`). It applies to the `Mult` or `Mix` it is written
+//!   on, or to the only one inside what it is written on. A random order
+//!   takes its seed after the components have taken theirs.
+//! * With `@components`, `@reinforcer(duration=,
+//!   clock_resume="post_consumption")` is written as
+//!   `reinforcer_duration`: the time of the reinforcers is not part of
+//!   `duration` or of the intervals. The nearest `@reinforcer` decides for
+//!   each component. Without `@components`, `clock_resume` is ignored.
 //! * `LH`, `COD` and `FRCO` declared before the schedule are written into
 //!   the spec as if they were written on the schedule. `RD = 0s` and
 //!   `BO = 0s` are dropped.
@@ -27,8 +37,10 @@
 //! # What has no spec form
 //!
 //! These return [`BridgeError::Unrepresentable`]: `Mult` / `Mix` with `BO`
-//! greater than zero, `@components` (this translation does not pass it
-//! on to the schedule), `Overlay` with a `target` other than `all` /
+//! greater than zero, the other parameters of `@components`
+//! (`max_in_a_row`, `per_session`, `at_end`, `unobtained`),
+//! `clock_resume="post_consumption"` with `@components` on a `Mult` / `Mix`
+//! that is not the whole schedule, `Overlay` with a `target` other than `all` /
 //! `changeover`, any other combinator parameter the spec has no key for,
 //! `Pctl` with a target other than `IRT`, `Adj` with target `delay` or
 //! `amount`, and the declaration form `MTS(samples=...)`.
@@ -51,6 +63,8 @@
 //! let ev = ResponseEvent::new(1.0);
 //! assert!(schedule.step(1.0, Some(&ev)).unwrap().reinforced);
 //! ```
+
+mod components;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -75,6 +89,8 @@ use serde_json::{Map, Value};
 use crate::schedules::LAG_MAX;
 use crate::spec::from_spec;
 use crate::{ContingencyError, Schedule};
+
+use components::{Components, Time};
 
 /// Why a contingency-dsl program did not become a schedule.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -178,9 +194,11 @@ pub fn check_annotations(source: &str) -> Result<()> {
             continue;
         }
         let keyword = tokens.get(i + 1).map_or("", |t| t.value.as_str());
-        if !extensions
-            .iter()
-            .any(|e| e.annotation_keywords().contains(&keyword))
+        // `@components` is newer than the extensions of the parser.
+        if keyword != "components"
+            && !extensions
+                .iter()
+                .any(|e| e.annotation_keywords().contains(&keyword))
         {
             return Err(DslError::semantic(
                 format!("unknown annotation '@{keyword}'"),
@@ -217,10 +235,15 @@ pub fn to_spec(program: &Program, time_unit_seconds: f64) -> Result<Value> {
         return Err(config("the program has no operant schedule"));
     };
     check_program_blackout(program, schedule)?;
-    check_components(&program.program_annotations)?;
     let schedule = apply_program_decls(program, schedule.clone())?;
     let scope = algorithm_scope(&program.program_annotations, None)?;
-    Translator { time_unit_seconds }.expr(&schedule, scope.as_ref())
+    let components = Components::new(&program.program_annotations, &schedule);
+    components.annotate(&program.program_annotations, &schedule)?;
+    let translator = Translator {
+        time_unit_seconds,
+        components,
+    };
+    translator.expr(&schedule, scope.as_ref())
 }
 
 /// Reject text whose brackets nest deeper than [`MAX_DEPTH`].
@@ -534,18 +557,6 @@ fn fleshler_hoffman(kind: &str, scope: Option<&Scope>) -> Result<(Value, Value)>
 // Program-level declarations
 // -----------------------------------------------------------------------------
 
-/// Reject `@components`: this translation does not pass it on, so the
-/// components of `Mult` / `Mix` would change after each reinforcer, whatever
-/// it declares.
-fn check_components(annotations: &[Annotation]) -> Result<()> {
-    if annotations.iter().any(|a| a.keyword == "components") {
-        return Err(unrepresentable(
-            "@components: not passed on to the schedule, whose components would change after each reinforcer",
-        ));
-    }
-    Ok(())
-}
-
 /// Reject a program-level `BO` greater than zero that would apply to a
 /// `Mult` / `Mix` without its own `BO`.
 fn check_program_blackout(program: &Program, schedule: &ScheduleExpr) -> Result<()> {
@@ -765,11 +776,12 @@ fn map_punish(payload: &mut JsonValue, f: ChildFn) -> Result<()> {
 // Syntax tree → spec
 // -----------------------------------------------------------------------------
 
-struct Translator {
+struct Translator<'a> {
+    components: Components<'a>,
     time_unit_seconds: f64,
 }
 
-impl Translator {
+impl Translator<'_> {
     fn scaled(&self, value: f64, unit: Option<&str>) -> Result<f64> {
         let factor = match unit {
             None | Some("s") => 1.0,
@@ -787,7 +799,7 @@ impl Translator {
     fn expr(&self, node: &ScheduleExpr, scope: Option<&Scope>) -> Result<Value> {
         match node {
             ScheduleExpr::Annotated(a) => {
-                check_components(&a.annotations)?;
+                self.components.annotate(&a.annotations, &a.expr)?;
                 let inner = algorithm_scope(&a.annotations, scope)?;
                 self.expr(&a.expr, inner.as_ref())
             }
@@ -924,6 +936,11 @@ impl Translator {
     }
 
     fn compound(&self, c: &Compound, scope: Option<&Scope>) -> Result<Value> {
+        // Before the components, which may hold a `Mult` or `Mix` too.
+        let presentation = match c.combinator {
+            Combinator::Mult | Combinator::Mix => self.components.take(),
+            _ => None,
+        };
         let components: Vec<Value> = c
             .components
             .iter()
@@ -972,14 +989,51 @@ impl Translator {
                     .filter(|_| count >= 2)
                     .ok_or_else(|| config(format!("{name} requires >= 2 components, got {count}")))
             }
-            Combinator::Mult | Combinator::Chain => {
-                let stimuli = stimulus_names(components.len());
+            Combinator::Mult | Combinator::Mix => {
+                let stimuli = match c.combinator {
+                    Combinator::Mult => stimulus_names(components.len()),
+                    _ => Value::Null,
+                };
+                let (mut duration, mut order, mut seed, mut reinforcers) =
+                    (Value::Null, Value::Null, Value::Null, Value::Null);
+                if let Some(p) = presentation {
+                    let time = |(value, unit): &Time| self.time(*value, unit.as_deref());
+                    if let Some(d) = &p.duration {
+                        duration = time(d)?;
+                    }
+                    if p.random {
+                        order = Value::from("random");
+                        seed = next_seed(scope)?;
+                    }
+                    if let Some(durations) = &p.reinforcers {
+                        let all = durations.iter().map(time).collect::<Result<Vec<_>>>()?;
+                        reinforcers = if all.iter().all(|d| *d == all[0]) {
+                            all[0].clone()
+                        } else {
+                            Value::from(all)
+                        };
+                    }
+                }
                 Ok(spec(
                     if c.combinator == Combinator::Mult {
                         "Multiple"
                     } else {
-                        "Chained"
+                        "Mixed"
                     },
+                    [
+                        ("components", Value::from(components)),
+                        ("stimuli", stimuli),
+                        ("component_duration", duration),
+                        ("order", order),
+                        ("seed", seed),
+                        ("reinforcer_duration", reinforcers),
+                    ],
+                ))
+            }
+            Combinator::Chain => {
+                let stimuli = stimulus_names(components.len());
+                Ok(spec(
+                    "Chained",
                     [
                         ("components", Value::from(components)),
                         ("stimuli", stimuli),
@@ -987,7 +1041,6 @@ impl Translator {
                 ))
             }
             Combinator::Tand => Ok(spec("Tandem", [("components", Value::from(components))])),
-            Combinator::Mix => Ok(spec("Mixed", [("components", Value::from(components))])),
             Combinator::Overlay => overlay(c, components, params),
             Combinator::Interpolate | Combinator::Interp => {
                 let [base, probe] = pair("Interpolate", components)?;
