@@ -1,12 +1,12 @@
 # Clean-clone CI: check formatting and run cargo test (unit, integration and
-# doc tests) on the stable toolchain.
+# doc tests) on the stable toolchain, and compare the engine, through its
+# Python extension, with the Python implementation it replaced.
 #
 # Not run here: the WebAssembly end-to-end test (tests/e2e_wasm.rs) needs
 # wasm-pack, node and the wasm32-unknown-unknown target, and soft-skips when
-# they are missing; the PyO3, UniFFI and serial tests only compile with the
-# `python`, `uniffi` and `serial` features. Installing those tools and
-# building those features would make every run much heavier, so this
-# workflow runs the default feature set only.
+# they are missing; the UniFFI and serial tests only compile with the
+# `uniffi` and `serial` features. Installing those tools and building those
+# features would make every run much heavier.
 name: test
 
 on:
@@ -18,10 +18,11 @@ permissions:
   contents: read
 
 env:
-  # The contingency-py commit whose conformance fixtures the tests read. It is
-  # fixed, so a push to either repo cannot fail the tests of the other; raise it
-  # together with the change that needs newer fixtures (AGENTS.md).
-  CONTINGENCY_PY_REV: 492b033278149abb6817645992658b037def387c
+  # The contingency-py commit whose conformance fixtures and differential
+  # tests are run here. It is fixed, so a push to either repo cannot fail the
+  # tests of the other; raise it together with the change that needs newer
+  # fixtures (AGENTS.md).
+  CONTINGENCY_PY_REV: 308fe809e8e1e95b1bf1e38922138b91a44f829e
 
 jobs:
   fmt:
@@ -77,6 +78,52 @@ jobs:
       # conformance/dsl/ of contingency-py.
       - name: cargo test (dsl feature)
         run: cargo test --features dsl
+
+  # contingency-py feeds random specs and responses to this engine and to the
+  # Python implementation of an earlier commit of its own, and compares every
+  # step bit for bit.
+  differential:
+    name: differential test against the Python implementation
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+
+      - name: Check out contingency-py next to this crate (differential tests)
+        run: |
+          dir="$GITHUB_WORKSPACE/../contingency-py"
+          git init -q "$dir"
+          git -C "$dir" fetch --depth 1 https://github.com/OperantKit/contingency-py "$CONTINGENCY_PY_REV"
+          git -C "$dir" checkout -q FETCH_HEAD
+
+      - uses: actions/setup-python@v5
+        with:
+          python-version: "3.11"
+
+      - uses: dtolnay/rust-toolchain@master
+        with:
+          toolchain: stable
+
+      - uses: Swatinem/rust-cache@2201cc584a476d1b508be977bbe4b7d1c7a52e9c # v2.9.3
+
+      # contingency-py goes in without its dependencies: one of them is the
+      # released build of this engine, under the name of the one built here.
+      - name: Build the extension and install contingency-py
+        env:
+          # Without optimization: it builds faster, and an integer overflow panics.
+          MATURIN_PEP517_ARGS: --profile dev
+        run: |
+          python -m pip install --upgrade pip
+          python -m pip install .
+          python -m pip install pytest hypothesis operantkit-contingency-dsl-py
+          SETUPTOOLS_SCM_PRETEND_VERSION=0.0.0 python -m pip install --no-deps -e ../contingency-py
+
+      # The left-out test wants a strategy for every spec type; a type that is
+      # new here gets one in contingency-py afterwards.
+      - name: Compare the engine with the Python implementation
+        run: |
+          ../contingency-py/scripts/run_differential.sh "$RUNNER_TEMP/reference" \
+            -k "not test_strategies_cover_every_spec_type"
 
   actionlint:
     name: actionlint
