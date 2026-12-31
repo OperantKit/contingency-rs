@@ -152,6 +152,12 @@ fn tracked<K: core::hash::Hash + Eq>(map: IndexMap<K, Box<dyn Schedule>>) -> Ind
 /// delivers the next one without advancing the clock. `reset` and
 /// `restart` discard what is still undelivered.
 ///
+/// # Whose reinforcer
+///
+/// A reinforced outcome has `meta["operandum"]`, the key of the component
+/// that produced the reinforcer. It is not always the operandum of the last
+/// response: a component can be completed by time.
+///
 /// # Holding reinforcers under COD
 ///
 /// While COD is active on the responded operandum, a reinforcer that
@@ -160,7 +166,8 @@ fn tracked<K: core::hash::Hash + Eq>(map: IndexMap<K, Box<dyn Schedule>>) -> Ind
 /// `meta["operandum"]`. The first response on that operandum after the
 /// COD collects the held reinforcer. If a tick-side reinforcer is
 /// delivered on that step, it is returned instead, with
-/// `meta["cod_suppressed"] = true` and no `"operandum"` key. How it is held depends on the component:
+/// `meta["cod_suppressed"] = true` and its own operandum. How it is held
+/// depends on the component:
 ///
 /// - FR, VR, RR, FI, VI, RI ([`Schedule::probe_response`] returns
 ///   `Some`): the response is first tried on a clone. If the clone
@@ -493,7 +500,7 @@ impl Concurrent {
                 None => {
                     let out = component.step(now, None)?;
                     if out.reinforced {
-                        self.deferred.push_back(out);
+                        self.deferred.push_back(produced_on(out, key));
                     }
                 }
             }
@@ -604,6 +611,12 @@ impl Concurrent {
         }
         (now - switch_time) < self.active_cod - TIME_TOL
     }
+}
+
+/// `outcome` with the operandum whose component produced its reinforcer. A
+/// component that is itself a `Concurrent` has named one of its own.
+fn produced_on(outcome: Outcome, operandum: &str) -> Outcome {
+    outcome.with_meta("operandum", MetaValue::Str(operandum.to_string()))
 }
 
 impl Schedule for Concurrent {
@@ -780,7 +793,7 @@ impl Schedule for Concurrent {
         }
 
         if base_fired {
-            return Ok(outcome);
+            return Ok(produced_on(outcome, &operandum));
         }
         Ok(self.deferred.pop_front().unwrap_or(outcome))
     }
@@ -1680,7 +1693,7 @@ mod tests {
         let out = sch.step(5.0, Some(&ev("b", 5.0))).unwrap();
         assert_eq!(out.reinforcer.as_ref().unwrap().time, 5.0);
         assert_eq!(out.meta.get("cod_suppressed"), Some(&MetaValue::Bool(true)));
-        assert!(!out.meta.contains_key("operandum"));
+        assert_eq!(out.meta.get("operandum"), Some(&MetaValue::Str("a".into())));
     }
 
     #[test]

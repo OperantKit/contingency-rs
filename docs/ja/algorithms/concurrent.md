@@ -127,6 +127,11 @@ fn step(now, event):
     return deferred.pop_first() or outcome
 ```
 
+強化の結果には、必ず `meta["operandum"]` が付く。値は、強化子を生んだ
+コンポーネントのキー。コンポーネントは時間だけでも完了するので、最後に
+反応した operandum とは限らない。`Conc(Tand(FR 1, FT 5), FR 5)` で左の
+コンポーネントが生んだ強化子は、右に反応した後でも左の物になる。
+
 ### `advance_components(now, event, gated)`
 
 `deferred` にある強化子の時刻をすべて `now` にしてから、マッチしたコン

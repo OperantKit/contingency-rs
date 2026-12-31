@@ -129,6 +129,12 @@ fn step(now, event):
     return deferred.pop_first() or outcome
 ```
 
+Every reinforced outcome has `meta["operandum"]`: the key of the
+component that produced the reinforcer. It need not be the operandum of
+the last response, because time can complete a component: in
+`Conc(Tand(FR 1, FT 5), FR 5)` a reinforcer that the left component set
+up belongs to the left even after a response on the right.
+
 ### `advance_components(now, event, gated)`
 
 Sets the reinforcer time of everything in `deferred` to `now`, then
