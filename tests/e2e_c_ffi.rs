@@ -10,7 +10,7 @@
 //! Prerequisites probed at runtime; the test skips (passes with a
 //! stderr message) if any are missing:
 //!   * `cc` (or `$CC`) on PATH
-//!   * The cdylib (or staticlib) built under `target/{debug,release}/`
+//!   * The cdylib (or staticlib) that `cargo test` built with this test
 //!   * Native (non-wasm) host target
 //!
 //! Failures here indicate a real binding regression: ABI drift,
@@ -18,65 +18,29 @@
 
 #![cfg(not(target_arch = "wasm32"))]
 
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 
 fn manifest_dir() -> PathBuf {
     PathBuf::from(env!("CARGO_MANIFEST_DIR"))
 }
 
-/// Walk up from the crate manifest dir until a directory containing a
-/// `target/` folder is found. Returns the `target/` dir itself. In a
-/// cargo workspace this yields the workspace `target/`; in a single
-/// crate it yields the crate-local one.
-fn find_target_dir() -> Option<PathBuf> {
-    let mut cur: &Path = &manifest_dir();
-    loop {
-        let candidate = cur.join("target");
-        if candidate.is_dir() {
-            return Some(candidate);
-        }
-        match cur.parent() {
-            Some(p) => cur = p,
-            None => return None,
-        }
-    }
-}
-
-/// Find the directory (debug or release) that contains the
-/// contingency cdylib/staticlib. Prefer the profile matching
-/// `cfg!(debug_assertions)` but fall back to the other.
-fn find_lib_dir(target_dir: &Path) -> Option<PathBuf> {
-    let primary = if cfg!(debug_assertions) {
-        "debug"
-    } else {
-        "release"
-    };
-    let fallback = if cfg!(debug_assertions) {
-        "release"
-    } else {
-        "debug"
-    };
-    // `cargo test` writes the cdylib of its own feature set to `deps/` and
-    // leaves the one of the last `cargo build` next to it.
-    for dir in [format!("{primary}/deps"), primary.into(), fallback.into()] {
-        let d = target_dir.join(dir);
-        if !d.is_dir() {
-            continue;
-        }
-        // Check for any of the plausible artifact names.
-        for name in [
-            "libcontingency.dylib",
-            "libcontingency.so",
-            "contingency.dll",
-            "libcontingency.a",
-        ] {
-            if d.join(name).exists() {
-                return Some(d);
-            }
-        }
-    }
-    None
+/// Find the directory of the contingency cdylib/staticlib that this build
+/// wrote. `cargo test` puts it next to the test executable (`deps/`), whatever
+/// the target directory, the profile and the target triple are, so a library
+/// left by another build is not picked up.
+fn find_lib_dir() -> Option<PathBuf> {
+    let exe = std::env::current_exe().ok()?;
+    let dir = exe.parent()?;
+    [
+        "libcontingency.dylib",
+        "libcontingency.so",
+        "contingency.dll",
+        "libcontingency.a",
+    ]
+    .iter()
+    .any(|name| dir.join(name).exists())
+    .then(|| dir.to_path_buf())
 }
 
 fn have_cc() -> Option<String> {
@@ -236,19 +200,11 @@ fn c_program_links_and_runs() {
         return;
     }
 
-    let target_dir = match find_target_dir() {
-        Some(d) => d,
-        None => {
-            eprintln!("e2e_c_ffi: skipped — no target/ directory found");
-            return;
-        }
-    };
-    let lib_dir = match find_lib_dir(&target_dir) {
+    let lib_dir = match find_lib_dir() {
         Some(d) => d,
         None => {
             eprintln!(
-                "e2e_c_ffi: skipped — no libcontingency.{{dylib,so,a}} under {}",
-                target_dir.display()
+                "e2e_c_ffi: skipped — no libcontingency.{{dylib,so,a}} next to the test executable"
             );
             return;
         }
