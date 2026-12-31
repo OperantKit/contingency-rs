@@ -94,8 +94,9 @@ impl Counted {
     pub(crate) const UNKNOWN: Self = Self(COUNTED);
 }
 
-/// The operanda whose responses a schedule takes. A response on another is
-/// refused, which needs a visit.
+/// The operanda whose responses can be left out until [`Wake::after`]. A
+/// response on another needs a visit: it is refused, or it can do something
+/// at once.
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct Takes(u8);
 
@@ -1753,5 +1754,33 @@ mod tests {
         }
         let response = ResponseEvent::on("main", 100.0);
         assert!(table.advance(100.0, Some(&response)).unwrap().is_some());
+    }
+
+    /// A reinforcer that is set up on one operandum, or a changeover delay,
+    /// does not make the responses on the other cost a visit.
+    #[test]
+    fn a_response_on_the_other_operandum_enters_nothing() {
+        for cod in [0.0, 2.0] {
+            let mut table = table(&json!({"type": "Concurrent", "params": {
+                "components": {
+                    "a": {"type": "FI", "params": {"interval": 100.0}},
+                    "b": {"type": "FI", "params": {"interval": 1.0}}},
+                "cod": cod}}))
+            .unwrap();
+            let mut on = |key: &str, now: f64| {
+                let response = ResponseEvent::on(key, now);
+                table.advance(now, Some(&response)).unwrap()
+            };
+            // The first response is seen, and so is the interval that ends.
+            on("a", 0.5);
+            on("a", 1.5);
+            for i in 4..20 {
+                assert_eq!(on("a", f64::from(i) * 0.5), None);
+            }
+            let first = on("b", 10.0).unwrap();
+            assert_eq!(first.reinforced, cod == 0.0);
+            let second = on("b", 12.5).unwrap();
+            assert!(second.reinforced);
+        }
     }
 }

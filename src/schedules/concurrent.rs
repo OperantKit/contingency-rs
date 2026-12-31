@@ -615,6 +615,19 @@ impl Choice {
         }
     }
 
+    /// Whether a response on `operandum` leaves the changeover bookkeeping as
+    /// it is, or nothing depends on that.
+    fn stays(&self, operandum: &str) -> bool {
+        let counts = self.cod > 0.0
+            || self.frco > 0
+            || self.cod_directional.is_some()
+            || !matches!(self.punish_changeover, Changeovers::None);
+        !counts
+            || (self.last_operandum.as_deref() == Some(operandum)
+                && self.new_operandum.is_none()
+                && self.consecutive_new_count == 0)
+    }
+
     /// Forget the changeover bookkeeping and the undelivered reinforcers.
     fn clear_changeover(&mut self) {
         self.last_operandum = None;
@@ -871,24 +884,25 @@ impl Rule for Choice {
         if !self.deferred.is_empty() {
             return Wake::EVERY;
         }
-        let mut wake = (0..inside.len()).fold(Wake::NEVER, |wake, i| wake.or(inside.wake(i)));
-        let changeovers_count = self.cod > 0.0
-            || self.frco > 0
-            || self.cod_directional.is_some()
-            || !matches!(self.punish_changeover, Changeovers::None);
-        if changeovers_count {
-            wake.after = 1;
-        }
-        wake
+        (0..inside.len()).fold(Wake::NEVER, |wake, i| {
+            let mut one = inside.wake(i);
+            if one.after <= 1 {
+                // Only a response on its own operandum matters, and `takes`
+                // says so.
+                one.after = u64::MAX;
+            }
+            wake.or(one)
+        })
     }
 
     fn takes(&self, inside: &Inside<'_>) -> Takes {
         let n = self.keys.len();
         let mut takes = Takes::NONE;
-        for (i, &number) in self.keys.values().enumerate() {
+        for (i, (key, &number)) in self.keys.iter().enumerate() {
             let punishers = self.punish.iter().enumerate().filter(|(_, &c)| c == i);
             let mut all = core::iter::once(i).chain(punishers.map(|(j, _)| n + j));
-            if all.all(|place| inside.takes(place).has(number)) {
+            let quiet = |place| inside.takes(place).has(number) && inside.wake(place).after > 1;
+            if self.stays(key) && self.pending[i].is_empty() && all.all(quiet) {
                 takes = takes.with(number);
             }
         }
