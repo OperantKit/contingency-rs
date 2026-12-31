@@ -332,9 +332,7 @@ In HIL the host runs the schedule and the apparatus does not: the
 Python package has the host side, and `contingency-hil` is a virtual
 apparatus. The messages between the two are specified in
 [Apparatus wire format](apparatus-wire.md) and implemented in
-`hw::wire`. `HilBridgeApparatus` does not send `start` and ends with
-`disconnect` instead of `stop`, so `contingency-hil` reports no
-responses to it.
+`hw::wire`. `HilBridgeApparatus` speaks them over TCP.
 
 Rust-side HAL test coverage:
 

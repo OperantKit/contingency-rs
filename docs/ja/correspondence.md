@@ -330,8 +330,7 @@ HIL でスケジュールを動かすのはホストで、アパレイタスは�
 Python パッケージがホスト側を持ち、`contingency-hil` は仮想の
 アパレイタスである。両者のあいだのメッセージは
 [装置との通信形式](apparatus-wire.md) が定め、`hw::wire` が実装する。
-`HilBridgeApparatus` は `start` を送らず、`stop` の代わりに
-`disconnect` で終わるので、`contingency-hil` は反応を知らせない。
+`HilBridgeApparatus` は、これを TCP で話す。
 
 Rust 側 HAL テストカバレッジ：
 
