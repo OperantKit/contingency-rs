@@ -162,6 +162,18 @@ impl Schedule for ResponseCost {
     fn leave(&mut self, now: f64) {
         self.inner.leave(now);
     }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.inner.pass_over(now)
+    }
+
+    fn other_reinforcer(&mut self) {
+        self.inner.other_reinforcer();
+    }
+
+    fn start_over(&mut self) {
+        self.inner.start_over();
+    }
 }
 
 #[cfg(test)]

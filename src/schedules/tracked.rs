@@ -71,6 +71,14 @@ impl Tracked {
         self.inner.leave(now);
     }
 
+    pub(crate) fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.inner.pass_over(now)
+    }
+
+    pub(crate) fn other_reinforcer(&mut self) {
+        self.inner.other_reinforcer();
+    }
+
     pub(crate) fn start_over(&mut self) {
         self.inner.start_over();
     }

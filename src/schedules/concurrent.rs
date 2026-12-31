@@ -71,6 +71,7 @@ use crate::prelude::*;
 
 use alloc::collections::VecDeque;
 
+use crate::schedules::own_reinforcers::OwnReinforcers;
 use crate::{
     constants::TIME_TOL,
     errors::ContingencyError,
@@ -180,6 +181,9 @@ fn tracked<K: core::hash::Hash + Eq>(map: IndexMap<K, Box<dyn Schedule>>) -> Ind
 ///   response, and the reinforcer it produces is kept by `Concurrent`
 ///   until delivery. The component's own next cycle starts at once.
 ///
+/// A reinforcer is presented from its delivery on. A component with a
+/// `reinforcer_duration` leaves out no time for one that is held.
+///
 /// Rationale: a time-based component that fires on a step must not
 /// be silently dropped just because another operandum also saw a
 /// response on the same step. Preferring the event-side outcome when
@@ -205,9 +209,10 @@ pub struct Concurrent {
     pending: IndexMap<String, VecDeque<Reinforcer>>,
     /// Reinforced tick-side outcomes not delivered yet, oldest first.
     deferred: VecDeque<Outcome>,
-    /// When each component delivered its last reinforcer, less the time
-    /// that an enclosing schedule has left out since.
-    delivered: IndexMap<String, f64>,
+    /// The last reinforcers of the components, by their index.
+    own: OwnReinforcers,
+    /// The components that produced a reinforcer on the current step.
+    produced: Vec<usize>,
 }
 
 impl core::fmt::Debug for Concurrent {
@@ -349,6 +354,8 @@ impl Concurrent {
         };
 
         Ok(Self {
+            own: OwnReinforcers::new(components.len()),
+            produced: Vec::new(),
             components: tracked(components),
             cod,
             frco,
@@ -363,7 +370,6 @@ impl Concurrent {
             last_now: None,
             pending: IndexMap::default(),
             deferred: VecDeque::new(),
-            delivered: IndexMap::default(),
         })
     }
 
@@ -494,17 +500,28 @@ impl Concurrent {
 
         let mut event_outcome = Outcome::empty();
         let mut held = false;
-        for (key, component) in self.components.iter_mut() {
+        self.produced.clear();
+        for (index, (key, component)) in self.components.iter_mut().enumerate() {
             match event.filter(|ev| &ev.operandum == key) {
                 Some(ev) if gated => {
+                    let waiting = self.pending.get(key).map_or(0, VecDeque::len);
                     (event_outcome, held) =
                         Self::step_gated(component, &mut self.pending, now, ev)?;
+                    if self.pending.get(key).map_or(0, VecDeque::len) > waiting {
+                        self.produced.push(index);
+                    }
                 }
-                Some(ev) => event_outcome = component.step(now, Some(ev))?,
+                Some(ev) => {
+                    event_outcome = component.step(now, Some(ev))?;
+                    if event_outcome.reinforced {
+                        self.produced.push(index);
+                    }
+                }
                 None => {
                     let out = component.step(now, None)?;
                     if out.reinforced {
                         self.deferred.push_back(produced_on(out, key));
+                        self.produced.push(index);
                     }
                 }
             }
@@ -597,37 +614,7 @@ impl Concurrent {
         self.last_now = None;
         self.pending.clear();
         self.deferred.clear();
-        self.delivered.clear();
-    }
-
-    /// How long before `now` the last reinforcer of the component at `key`
-    /// came, given that the last one of all came `since` before `now`. A
-    /// reinforcer of one component is none of the others; one that came
-    /// from outside this schedule stops them all.
-    fn since_own(&self, own: bool, key: &str, now: f64, since: Option<f64>) -> Option<f64> {
-        if own {
-            self.delivered.get(key).map(|t| now - t)
-        } else {
-            since
-        }
-    }
-
-    /// Whether the last reinforcer, `since` before `now`, is one that this
-    /// schedule delivered. The time left out since then is taken off the
-    /// times of all of them.
-    fn is_own(&mut self, now: f64, since: Option<f64>) -> bool {
-        let last = self.delivered.values().copied().reduce(f64::max);
-        let (Some(last), Some(since)) = (last, since) else {
-            return false;
-        };
-        let left_out = last - (now - since);
-        if left_out < -TIME_TOL {
-            return false;
-        }
-        for t in self.delivered.values_mut() {
-            *t -= left_out.max(0.0);
-        }
-        true
+        self.own.clear();
     }
 
     /// Is reinforcement on `operandum` currently COD-gated?
@@ -838,9 +825,21 @@ impl Schedule for Concurrent {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
         let outcome = self.step_components(now, event)?;
         let punisher_alone = outcome.meta.get("base_fired") == Some(&MetaValue::Bool(false));
-        if let Some(MetaValue::Str(key)) = outcome.meta.get("operandum") {
-            if outcome.reinforced && !punisher_alone {
-                self.delivered.insert(key.clone(), now);
+        let delivers = match outcome.meta.get("operandum") {
+            Some(MetaValue::Str(key)) if outcome.reinforced && !punisher_alone => {
+                self.components.get_index_of(key)
+            }
+            _ => None,
+        };
+        // A reinforcer is presented when it is delivered. The component took
+        // that to be when it produced it.
+        for &index in self.produced.iter().filter(|&&i| Some(i) != delivers) {
+            self.components[index].last_reinforcer(now, self.own.since(index, now));
+        }
+        if let Some(index) = delivers {
+            self.own.deliver(index, now);
+            if !self.produced.contains(&index) {
+                self.components[index].last_reinforcer(now, Some(0.0));
             }
         }
         Ok(outcome)
@@ -879,10 +878,9 @@ impl Schedule for Concurrent {
     }
 
     fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        let own = self.is_own(now, since_reinforcer);
-        for key in self.keys().map(String::from).collect::<Vec<_>>() {
-            let since = self.since_own(own, &key, now, since_reinforcer);
-            self.components[&key].activate(now, since);
+        self.own.hear(now, since_reinforcer);
+        for (index, s) in self.components.values_mut().enumerate() {
+            s.activate(now, self.own.since(index, now));
         }
         for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
             s.activate(now, since_reinforcer);
@@ -922,10 +920,9 @@ impl Schedule for Concurrent {
     }
 
     fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
-        let own = self.is_own(now, since);
-        for key in self.keys().map(String::from).collect::<Vec<_>>() {
-            let since = self.since_own(own, &key, now, since);
-            self.components[&key].last_reinforcer(now, since);
+        self.own.hear(now, since);
+        for (index, s) in self.components.values_mut().enumerate() {
+            s.last_reinforcer(now, self.own.since(index, now));
         }
         for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
             s.last_reinforcer(now, since);
@@ -947,6 +944,36 @@ impl Schedule for Concurrent {
         if let Some(cp) = self.punish_changeover.as_mut() {
             for s in cp.schedules_mut() {
                 s.leave(now);
+            }
+        }
+    }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        for s in self.components.values_mut() {
+            s.pass_over(now)?;
+        }
+        for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
+            s.pass_over(now)?;
+        }
+        if let Some(cp) = self.punish_changeover.as_mut() {
+            for s in cp.schedules_mut() {
+                s.pass_over(now)?;
+            }
+        }
+        Ok(())
+    }
+
+    fn other_reinforcer(&mut self) {
+        self.own.clear();
+        for s in self.components.values_mut() {
+            s.other_reinforcer();
+        }
+        for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
+            s.other_reinforcer();
+        }
+        if let Some(cp) = self.punish_changeover.as_mut() {
+            for s in cp.schedules_mut() {
+                s.other_reinforcer();
             }
         }
     }

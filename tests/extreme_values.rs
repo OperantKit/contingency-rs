@@ -4,7 +4,9 @@ use contingency::helpers::fleshler_hoffman::N_INTERVALS_MAX;
 use contingency::schedules::{
     DeltaP, Percentile, PercentileDirection, PercentileTarget, VI, VR, VT, WINDOW_MAX,
 };
+use contingency::spec::from_spec;
 use contingency::{ContingencyError, ResponseEvent, Schedule};
+use serde_json::json;
 
 fn is_config<T>(result: contingency::Result<T>) -> bool {
     matches!(result, Err(ContingencyError::Config(_)))
@@ -108,5 +110,66 @@ fn limited_hold_returns_at_any_time() {
                 .recv_timeout(std::time::Duration::from_secs(5))
                 .unwrap_or_else(|_| panic!("{inner} at {now} does not return"));
         }
+    }
+}
+
+#[test]
+fn a_long_wait_of_a_conjunctive_is_a_state_error() {
+    for ty in ["VT", "VI", "RT"] {
+        let mut params = json!({"mean_interval": 1.0, "seed": 1, "timing": "by_the_clock"});
+        if ty != "RT" {
+            params["n_intervals"] = json!(1);
+        }
+        let mut schedule = from_spec(&json!({"type": "Conjunctive", "params": {
+            "first": {"type": ty, "params": params},
+            "second": {"type": "FR", "params": {"n": 2}}}}))
+        .unwrap();
+        schedule.step(0.0, None).unwrap();
+        for t in 1..=20 {
+            let event = (t == 20).then(|| ResponseEvent::new(20.0));
+            schedule.step(f64::from(t), event.as_ref()).unwrap();
+        }
+        let err = schedule.step(1e13, None).unwrap_err();
+        assert!(matches!(err, ContingencyError::State(_)), "{ty}: {err:?}");
+    }
+}
+
+#[test]
+fn a_step_over_too_many_components_or_trials_is_a_state_error() {
+    let ext = json!({"type": "EXT", "params": {}});
+    let components = json!({"components": [ext, ext], "component_duration": 1.0});
+    let nested = json!({"components": [
+        {"type": "Multiple", "params": components}, ext], "component_duration": 1e10});
+    for (ty, params, at) in [
+        ("Multiple", components.clone(), 1e10),
+        ("Multiple", components.clone(), 1e300),
+        ("Mixed", components.clone(), 1e10),
+        ("Multiple", nested, 1.5e10),
+        (
+            "GoNoGo",
+            json!({"response_window": 1e-3, "iti": 0.0, "seed": 1}),
+            1e10,
+        ),
+        (
+            "GoNoGo",
+            json!({"response_window": 1e-9, "iti": 0.0, "seed": 1}),
+            1.0,
+        ),
+    ] {
+        let mut schedule = from_spec(&json!({"type": ty, "params": params})).unwrap();
+        schedule.step(0.0, None).unwrap();
+        let out = schedule.step(at, None);
+        if at == 1.5e10 {
+            // The inner one is left behind; it says so when it is entered.
+            out.unwrap();
+            continue;
+        }
+        let err = out.unwrap_err();
+        assert!(
+            matches!(err, ContingencyError::State(_)),
+            "{ty} {at}: {err:?}"
+        );
+        // The schedule is as it was.
+        schedule.step(1e-3, None).unwrap();
     }
 }

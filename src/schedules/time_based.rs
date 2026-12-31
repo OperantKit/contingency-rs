@@ -198,21 +198,6 @@ struct IntervalClock {
     busy_until: Option<f64>,
     /// The time of the last step or restart, on the current clock.
     mark: f64,
-    /// Whether the last thing that happened was a reinforcer of this
-    /// schedule: a compound that waits for its other requirement does not
-    /// step it meanwhile, and drops what comes due (by the clock).
-    just_delivered: bool,
-}
-
-/// What [`IntervalClock::restart`] leaves to the schedule.
-enum Restarted {
-    /// A new interval begins.
-    Begins,
-    /// By the clock, the interval in progress goes on.
-    GoesOn,
-    /// The same, and those that ended since this schedule delivered are
-    /// dropped.
-    DropPassed,
 }
 
 impl IntervalClock {
@@ -234,7 +219,6 @@ impl IntervalClock {
     /// anchors the clock at `now` and returns `false`.
     fn due(&mut self, now: f64, required: f64) -> bool {
         self.mark = now;
-        self.just_delivered = false;
         let Some(start) = self.start else {
             self.origin = Some(now);
             self.start = Some(now);
@@ -276,7 +260,6 @@ impl IntervalClock {
     /// drops the intervals that also ended by `now` with [`Self::skip`].
     fn begin_next(&mut self, now: f64, spent: f64) {
         let start = self.start.unwrap_or(now);
-        self.just_delivered = true;
         self.busy_until = Some(now + self.reinforcer_duration);
         self.start = Some(match self.timing {
             Timing::FromReinforcer => now + self.reinforcer_duration,
@@ -289,7 +272,6 @@ impl IntervalClock {
     /// from the origin after `now`, computed directly so that neither a
     /// long gap nor the float sum of many intervals is iterated.
     fn begin_next_fixed(&mut self, now: f64, interval: f64) {
-        self.just_delivered = true;
         self.busy_until = Some(now + self.reinforcer_duration);
         self.start = Some(
             self.last_on_the_clock(now, interval)
@@ -371,15 +353,14 @@ impl IntervalClock {
         self.start = None;
         self.busy_until = None;
         self.mark = 0.0;
-        self.just_delivered = false;
     }
 
     /// A compound delivered a reinforcer at `now`, which may be on another
     /// clock than the last step. By the clock the interval in progress goes
     /// on. Timed from the reinforcer, the next one begins at the end of the
     /// reinforcer; without a reinforcer duration it begins at the next step
-    /// or at [`Schedule::activate`]. Returns what the schedule has to do.
-    fn restart(&mut self, now: f64) -> Restarted {
+    /// or at [`Schedule::activate`]. Returns whether a new interval begins.
+    fn restart(&mut self, now: f64) -> bool {
         let started = self.start.is_some();
         if self.timing == Timing::ByTheClock {
             let shift = (now - self.mark).min(0.0);
@@ -387,11 +368,7 @@ impl IntervalClock {
             self.start = self.start.map(|t| t + shift);
             self.busy_until = started.then_some(now + self.reinforcer_duration);
             self.mark = now;
-            return if core::mem::take(&mut self.just_delivered) {
-                Restarted::DropPassed
-            } else {
-                Restarted::GoesOn
-            };
+            return false;
         }
         self.reset();
         if started && self.reinforcer_duration > 0.0 {
@@ -400,12 +377,11 @@ impl IntervalClock {
             self.busy_until = Some(end);
             self.start = Some(end);
         }
-        Restarted::Begins
+        true
     }
 
     fn leave(&mut self, now: f64) {
-        self.just_delivered = false;
-        self.mark = now;
+        self.mark = self.mark.max(now);
     }
 }
 
@@ -504,14 +480,8 @@ impl Schedule for FT {
 
     /// The next interval is timed from the reinforcer at `now`, or goes on
     /// by the clock (see [`Timing`]).
-    /// After its own reinforcer, which a compound may have held, the
-    /// intervals that ended meanwhile are dropped.
     fn restart(&mut self, now: f64, _reinforced: bool) {
-        if matches!(self.clock.restart(now), Restarted::DropPassed)
-            && self.clock.passed(now, self.interval)
-        {
-            self.clock.cancel_fixed(now, self.interval);
-        }
+        self.clock.restart(now);
         self.last_now = None;
     }
 
@@ -527,6 +497,14 @@ impl Schedule for FT {
 
     fn leave(&mut self, now: f64) {
         self.clock.leave(now);
+    }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.leave(now);
+        if self.clock.passed(now, self.interval) {
+            self.clock.cancel_fixed(now, self.interval);
+        }
+        Ok(())
     }
 
     fn start_over(&mut self) {
@@ -680,7 +658,11 @@ impl VT {
         self.drop_passed(now);
     }
 
+    /// Does nothing if they are too many, which the next step reports.
     fn drop_passed(&mut self, now: f64) {
+        if self.clock.check_passed(now, self.mean).is_err() {
+            return;
+        }
         while self.clock.passed(now, self.required) && self.clock.skip(self.required) {
             self.advance_requirement();
         }
@@ -731,6 +713,13 @@ impl Schedule for VT {
         self.clock.leave(now);
     }
 
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.leave(now);
+        self.clock.check_passed(now, self.mean)?;
+        self.drop_passed(now);
+        Ok(())
+    }
+
     fn start_over(&mut self) {
         if self.clock.start_over() {
             self.advance_requirement();
@@ -741,10 +730,8 @@ impl Schedule for VT {
     /// its own reinforcer (`reinforced`) that interval has already been
     /// taken.
     fn restart(&mut self, now: f64, reinforced: bool) {
-        match (self.clock.restart(now), reinforced) {
-            (Restarted::Begins, false) => self.advance_requirement(),
-            (Restarted::DropPassed, _) => self.drop_passed(now),
-            _ => {}
+        if self.clock.restart(now) && !reinforced {
+            self.advance_requirement();
         }
         self.last_now = None;
     }
@@ -861,7 +848,11 @@ impl RT {
         self.drop_passed(now);
     }
 
+    /// Does nothing if they are too many, which the next step reports.
     fn drop_passed(&mut self, now: f64) {
+        if self.clock.check_passed(now, self.mean).is_err() {
+            return;
+        }
         while self.clock.passed(now, self.required) && self.clock.skip(self.required) {
             self.required = Self::draw_interval(&mut self.current_rng, self.mean);
         }
@@ -910,6 +901,13 @@ impl Schedule for RT {
         self.clock.leave(now);
     }
 
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.leave(now);
+        self.clock.check_passed(now, self.mean)?;
+        self.drop_passed(now);
+        Ok(())
+    }
+
     fn start_over(&mut self) {
         if self.clock.start_over() {
             self.required = Self::draw_interval(&mut self.current_rng, self.mean);
@@ -919,12 +917,8 @@ impl Schedule for RT {
     /// Time the next interval drawn from the next step. After its own
     /// reinforcer (`reinforced`) that interval has already been drawn.
     fn restart(&mut self, now: f64, reinforced: bool) {
-        match (self.clock.restart(now), reinforced) {
-            (Restarted::Begins, false) => {
-                self.required = Self::draw_interval(&mut self.current_rng, self.mean);
-            }
-            (Restarted::DropPassed, _) => self.drop_passed(now),
-            _ => {}
+        if self.clock.restart(now) && !reinforced {
+            self.required = Self::draw_interval(&mut self.current_rng, self.mean);
         }
         self.last_now = None;
     }

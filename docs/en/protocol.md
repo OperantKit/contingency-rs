@@ -124,7 +124,9 @@ call on to their components. Every other schedule is reset.
 
 `Conjunctive` keeps a component that has reinforced as satisfied and does
 not step it again until its own reinforcer, so `now` can be later than the
-step on which that component reinforced. After the reinforcer it also calls
+step on which that component reinforced. On the steps between it calls
+`pass_over(now)` instead: a schedule timed by the clock drops the intervals
+that end meanwhile. After the reinforcer it also calls
 `activate(now, 0)` on its components, so FT, VT, RT and DRO run from the
 reinforcer and not from the next step.
 

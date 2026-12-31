@@ -111,6 +111,32 @@ pub trait Schedule: Send {
     /// wrappers pass the call on.
     fn leave(&mut self, _now: f64) {}
 
+    /// Tell the schedule that the time up to `now` passes without a step.
+    ///
+    /// [`crate::schedules::Conjunctive`] calls it on a component that is met
+    /// and waits for the other. A schedule timed by the clock drops the
+    /// intervals that end meanwhile. The default does nothing; the compounds
+    /// and wrappers pass the call on.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`crate::ContingencyError::State`] when more intervals would
+    /// be dropped than a step may pass over.
+    fn pass_over(&mut self, _now: f64) -> Result<()> {
+        Ok(())
+    }
+
+    /// Tell the schedule that a reinforcer was delivered that is not one of
+    /// its own.
+    ///
+    /// The time of a reinforcer ([`Schedule::last_reinforcer`]) does not say
+    /// whose it is, because the clock of a component stands still while
+    /// another is in force. A compound with a reinforcer duration for each
+    /// component, or whose components wait only for their own reinforcers,
+    /// needs to know. The default does nothing; the compounds and wrappers
+    /// pass the call on.
+    fn other_reinforcer(&mut self) {}
+
     /// Forget where the interval in progress stands on the clock: the delay
     /// of reinforcement that it timed was cancelled, and the next one lasts
     /// a whole interval from the next [`Schedule::activate`] or step.
@@ -238,6 +264,14 @@ impl<T: Schedule + ?Sized> Schedule for Box<T> {
 
     fn leave(&mut self, now: f64) {
         (**self).leave(now)
+    }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        (**self).pass_over(now)
+    }
+
+    fn other_reinforcer(&mut self) {
+        (**self).other_reinforcer()
     }
 
     fn start_over(&mut self) {

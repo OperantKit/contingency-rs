@@ -51,7 +51,7 @@ use alloc::collections::BTreeMap;
 
 use crate::helpers::py_random::PyRandom;
 
-use crate::constants::TIME_TOL;
+use crate::constants::{MAX_TRIALS_PER_STEP, TIME_TOL};
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
 use crate::schedule::Schedule;
@@ -1001,6 +1001,26 @@ impl Schedule for MatchingToSample {
             schedule.leave(now);
         }
     }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        // The schedules of the correct outcomes leave the timeouts out.
+        for schedule in [&mut self.consequence].into_iter().flatten() {
+            schedule.pass_over(now - self.stopped)?;
+        }
+        for schedule in [&mut self.incorrect].into_iter().flatten() {
+            schedule.pass_over(now)?;
+        }
+        Ok(())
+    }
+
+    fn other_reinforcer(&mut self) {
+        for schedule in [&mut self.consequence].into_iter().flatten() {
+            schedule.other_reinforcer();
+        }
+        for schedule in [&mut self.incorrect].into_iter().flatten() {
+            schedule.other_reinforcer();
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1307,6 +1327,12 @@ impl Schedule for GoNoGo {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
+        let passed = self.phase_started.map_or(0.0, |started| now - started);
+        if passed / (self.response_window + self.iti) > MAX_TRIALS_PER_STEP as f64 {
+            return Err(ContingencyError::State(format!(
+                "a step to {now} passes more than {MAX_TRIALS_PER_STEP} trials"
+            )));
+        }
         self.last_now = Some(now);
 
         if self.phase_started.is_none() {
@@ -1476,6 +1502,44 @@ impl Schedule for GoNoGo {
             .flatten()
         {
             schedule.leave(now);
+        }
+    }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        // The schedules of the correct outcomes leave the timeouts out.
+        for schedule in [
+            &mut self.correct_go_schedule,
+            &mut self.correct_nogo_schedule,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            schedule.pass_over(now - self.stopped)?;
+        }
+        for schedule in [&mut self.false_alarm, &mut self.miss]
+            .into_iter()
+            .flatten()
+        {
+            schedule.pass_over(now)?;
+        }
+        Ok(())
+    }
+
+    fn other_reinforcer(&mut self) {
+        for schedule in [
+            &mut self.correct_go_schedule,
+            &mut self.correct_nogo_schedule,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            schedule.other_reinforcer();
+        }
+        for schedule in [&mut self.false_alarm, &mut self.miss]
+            .into_iter()
+            .flatten()
+        {
+            schedule.other_reinforcer();
         }
     }
 }

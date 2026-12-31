@@ -115,6 +115,7 @@ impl Schedule for Alternative {
         if first_outcome.reinforced {
             self.first.restart(now);
             self.second.restart(now);
+            self.second.other_reinforcer();
             let mut out = Outcome {
                 reinforced: true,
                 reinforcer: first_outcome.reinforcer,
@@ -129,6 +130,7 @@ impl Schedule for Alternative {
         if second_outcome.reinforced {
             self.first.restart(now);
             self.second.restart(now);
+            self.first.other_reinforcer();
             let mut out = Outcome {
                 reinforced: true,
                 reinforcer: second_outcome.reinforcer,
@@ -186,6 +188,16 @@ impl Schedule for Alternative {
     fn leave(&mut self, now: f64) {
         self.first.leave(now);
         self.second.leave(now);
+    }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.first.pass_over(now)?;
+        self.second.pass_over(now)
+    }
+
+    fn other_reinforcer(&mut self) {
+        self.first.other_reinforcer();
+        self.second.other_reinforcer();
     }
 
     fn start_over(&mut self) {

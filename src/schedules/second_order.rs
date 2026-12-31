@@ -98,6 +98,7 @@ impl Schedule for SecondOrder {
             self.last_reinforcer = Some(now);
             if !unit_outcome.reinforced {
                 // Time brought it, in the middle of a unit.
+                self.unit.other_reinforcer();
                 self.unit.last_reinforcer(now, Some(0.0));
             }
             let mut meta = overall_outcome.meta;
@@ -160,6 +161,21 @@ impl Schedule for SecondOrder {
     fn leave(&mut self, now: f64) {
         self.overall.leave(now);
         self.unit.leave(now);
+    }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.overall.pass_over(now)?;
+        self.unit.pass_over(now)
+    }
+
+    fn other_reinforcer(&mut self) {
+        self.overall.other_reinforcer();
+        self.unit.other_reinforcer();
+    }
+
+    fn start_over(&mut self) {
+        self.overall.start_over();
+        self.unit.start_over();
     }
 }
 

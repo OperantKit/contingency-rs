@@ -28,6 +28,7 @@ use crate::constants::TIME_TOL;
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
 use crate::schedule::Schedule;
+use crate::schedules::own_reinforcers::OwnReinforcers;
 use crate::schedules::tracked::Tracked;
 use crate::types::{MetaValue, Outcome, ResponseEvent};
 use crate::Result;
@@ -41,6 +42,8 @@ pub struct Interpolate {
     first_probe_at: f64,
     anchor: Option<f64>,
     last_now: Option<f64>,
+    /// Of the base and of the probe.
+    own: OwnReinforcers,
 }
 
 impl core::fmt::Debug for Interpolate {
@@ -100,6 +103,7 @@ impl Interpolate {
             first_probe_at: first,
             anchor: None,
             last_now: None,
+            own: OwnReinforcers::new(2),
         })
     }
 
@@ -142,6 +146,9 @@ impl Schedule for Interpolate {
         } else {
             self.base.step(now, event)?
         };
+        if inner.reinforced {
+            self.own.deliver(usize::from(in_probe), now);
+        }
         let mut meta = inner.meta.clone();
         meta.insert("in_probe".to_string(), MetaValue::Bool(in_probe));
         Ok(Outcome {
@@ -156,6 +163,7 @@ impl Schedule for Interpolate {
         self.probe.reset();
         self.anchor = None;
         self.last_now = None;
+        self.own.clear();
     }
 
     fn restart(&mut self, now: f64, _reinforced: bool) {
@@ -163,29 +171,49 @@ impl Schedule for Interpolate {
         self.probe.restart(now);
         self.anchor = None;
         self.last_now = None;
+        self.own.clear();
     }
 
     /// The component in force at `now` comes into force; the other only
     /// hears of the reinforcer. The probe windows still count from the
     /// first step.
     fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.own.hear(now, since_reinforcer);
+        let (base, probe) = (self.own.since(0, now), self.own.since(1, now));
         if self.in_probe_window(self.anchor.unwrap_or(now), now) {
-            self.probe.activate(now, since_reinforcer);
-            self.base.last_reinforcer(now, since_reinforcer);
+            self.probe.activate(now, probe);
+            self.base.last_reinforcer(now, base);
         } else {
-            self.base.activate(now, since_reinforcer);
-            self.probe.last_reinforcer(now, since_reinforcer);
+            self.base.activate(now, base);
+            self.probe.last_reinforcer(now, probe);
         }
     }
 
     fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
-        self.base.last_reinforcer(now, since);
-        self.probe.last_reinforcer(now, since);
+        self.own.hear(now, since);
+        self.base.last_reinforcer(now, self.own.since(0, now));
+        self.probe.last_reinforcer(now, self.own.since(1, now));
     }
 
     fn leave(&mut self, now: f64) {
         self.base.leave(now);
         self.probe.leave(now);
+    }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.base.pass_over(now)?;
+        self.probe.pass_over(now)
+    }
+
+    fn other_reinforcer(&mut self) {
+        self.own.clear();
+        self.base.other_reinforcer();
+        self.probe.other_reinforcer();
+    }
+
+    fn start_over(&mut self) {
+        self.base.start_over();
+        self.probe.start_over();
     }
 }
 

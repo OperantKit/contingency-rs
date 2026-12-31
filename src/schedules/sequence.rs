@@ -89,7 +89,7 @@ use crate::prelude::*;
 use alloc::collections::{BTreeMap, BTreeSet};
 use core::fmt;
 
-use crate::constants::TIME_TOL;
+use crate::constants::{MAX_TRIALS_PER_STEP, TIME_TOL};
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
 use crate::schedule::Schedule;
@@ -242,9 +242,15 @@ impl ComponentClocks {
         }
     }
 
-    /// The compound delivers a reinforcer at `now`.
-    pub(crate) fn deliver(&mut self, now: f64) {
+    /// The component at `index` delivers a reinforcer of the compound at
+    /// `now`.
+    pub(crate) fn deliver(&mut self, components: &mut [Box<dyn Schedule>], index: usize, now: f64) {
         self.last_reinforcer = Some(now);
+        for (i, component) in components.iter_mut().enumerate() {
+            if i != index {
+                component.other_reinforcer();
+            }
+        }
     }
 
     /// Tell the active component (at `index`) that the compound came
@@ -280,6 +286,16 @@ impl ComponentClocks {
         component.leave(now - self.offsets[index]);
     }
 
+    /// See [`Schedule::pass_over`], for the active component.
+    pub(crate) fn pass_over(
+        &self,
+        index: usize,
+        components: &mut [Box<dyn Schedule>],
+        now: f64,
+    ) -> Result<()> {
+        components[index].pass_over(now - self.offsets[index])
+    }
+
     pub(crate) fn reset(&mut self) {
         let n = self.offsets.len();
         *self = Self::new(n);
@@ -287,14 +303,15 @@ impl ComponentClocks {
 
     /// Start the next cycle of every component, on clocks set back to 0.
     /// The clock of the component at `first`, which comes into force, runs
-    /// from the reinforcer at `now`.
+    /// from the reinforcer at `now`. The caller has told the component that was
+    /// in force that it is left ([`Self::leave`]).
     pub(crate) fn restart(&mut self, components: &mut [Box<dyn Schedule>], first: usize, now: f64) {
         for (component, unused) in components.iter_mut().zip(&self.unused) {
             component.restart(0.0, *unused);
         }
         self.reset();
         self.offsets[first] = now;
-        self.deliver(now);
+        self.last_reinforcer = Some(now);
         components[first].activate(0.0, Some(0.0));
     }
 }
@@ -686,8 +703,8 @@ struct Presentation {
     blackout: f64,
     /// Blackouts that have begun.
     blackouts: u64,
-    /// The component that delivered last, and when on this clock.
-    last: Option<(usize, f64)>,
+    /// The component that delivered last, if no other schedule has since.
+    last: Option<usize>,
     /// The last blackout: when it began, and the component before it.
     dark: Option<(f64, usize)>,
     /// When the reinforcer presented last, or the blackout after it, is
@@ -736,20 +753,17 @@ impl Presentation {
 
     /// The component at `index` delivers a reinforcer at `now`.
     fn deliver(&mut self, index: usize, now: f64) {
-        self.last = Some((index, self.clock(now)));
+        self.last = Some(index);
         self.delivered[index] += 1;
         self.until = now + self.durations[index];
         self.dark = None;
     }
 
-    /// How long the reinforcer of the time `at` on this clock is presented.
-    /// It is that of the component that delivered it, which need not be in
-    /// force any more, or of the one at `active` if it came from outside.
-    fn duration_of(&self, at: f64, active: usize) -> f64 {
-        let own = self
-            .last
-            .filter(|(_, delivered)| at <= delivered + TIME_TOL);
-        self.durations[own.map_or(active, |(index, _)| index)]
+    /// How long the last reinforcer is presented. It is that of the component
+    /// that delivered it, which need not be in force any more, or of the one
+    /// at `active` if it came from outside.
+    fn last_duration(&self, active: usize) -> f64 {
+        self.durations[self.last.unwrap_or(active)]
     }
 
     /// A blackout follows the component at `index`, which ends at `clock`
@@ -1092,6 +1106,7 @@ impl Alternation {
                 "components that change by time need a finite now".to_string(),
             ));
         }
+        self.check_passed(now)?;
         self.last_now = Some(now);
         // Each change can begin a blackout, which moves the later ones.
         let clock = loop {
@@ -1120,7 +1135,8 @@ impl Alternation {
                 presented = p.durations[index];
             }
             // The next component starts when the reinforcer is over.
-            self.clocks.deliver(clock - presented);
+            self.clocks
+                .deliver(&mut self.components, index, clock - presented);
             if presented > 0.0 {
                 // A component with a reinforcer duration of its own does not
                 // leave out the same reinforcer again.
@@ -1212,6 +1228,10 @@ impl Alternation {
     /// starts the next cycle, not the same sequence again. The presentations
     /// of `per_session` are counted from the restart.
     pub(crate) fn restart(&mut self, now: f64) {
+        let active = self.active_index;
+        let left_at = self.clock_in_force(now);
+        self.clocks
+            .leave(active, self.components[active].as_mut(), left_at);
         self.active_index = self.order.begin();
         self.finished = false;
         self.kept_until = None;
@@ -1239,7 +1259,63 @@ impl Alternation {
     /// A period that ends exactly at `now` had not ended when the schedule
     /// was left. It ends at the next step.
     fn catch_up(&mut self, now: f64) {
-        while self.stopped(now).is_none() && self.change_by_time(self.clock(now) - 2.0 * TIME_TOL) {
+        // If there are too many, the next step says so.
+        for _ in 0..MAX_TRIALS_PER_STEP {
+            if self.stopped(now).is_some() || !self.change_by_time(self.clock(now) - 2.0 * TIME_TOL)
+            {
+                return;
+            }
+        }
+    }
+
+    /// An error when more components would be passed by `now` than a step
+    /// may pass.
+    fn check_passed(&self, now: f64) -> Result<()> {
+        let Some(duration) = self.component_duration else {
+            return Ok(());
+        };
+        let began = self
+            .kept_until
+            .unwrap_or(self.period_origin + self.periods_ended as f64 * duration);
+        let too_many = (self.clock(now) - began) / duration > MAX_TRIALS_PER_STEP as f64;
+        if too_many && !self.finished && !self.waits_for_reinforcer() {
+            return Err(ContingencyError::State(format!(
+                "a step to {now} passes more than {MAX_TRIALS_PER_STEP} components"
+            )));
+        }
+        Ok(())
+    }
+
+    /// The time at `now` of the clock of the components, or the end of the
+    /// period in progress if that is earlier.
+    fn clock_in_force(&self, now: f64) -> f64 {
+        let clock = self.clock(now);
+        self.component_duration.map_or(clock, |duration| {
+            clock.min(self.period_origin + (self.periods_ended + 1) as f64 * duration)
+        })
+    }
+
+    /// See [`Schedule::pass_over`]. The components do not change meanwhile.
+    pub(crate) fn pass_over(&mut self, now: f64) -> Result<()> {
+        let clock = self.clock_in_force(now);
+        self.clocks
+            .pass_over(self.active_index, &mut self.components, clock)
+    }
+
+    /// See [`Schedule::other_reinforcer`].
+    pub(crate) fn other_reinforcer(&mut self) {
+        if let Some(p) = self.presentation.as_mut() {
+            p.last = None;
+        }
+        for component in &mut self.components {
+            component.other_reinforcer();
+        }
+    }
+
+    /// See [`Schedule::start_over`].
+    pub(crate) fn start_over(&mut self) {
+        for component in &mut self.components {
+            component.start_over();
         }
     }
 
@@ -1249,9 +1325,7 @@ impl Alternation {
         let index = self.active_index;
         let mut since = since;
         if let Some(p) = self.presentation.as_mut() {
-            let rest = since.map_or(0.0, |since| {
-                (p.duration_of(p.clock(now) - since, index) - since).max(0.0)
-            });
+            let rest = since.map_or(0.0, |since| (p.last_duration(index) - since).max(0.0));
             // A blackout that was interrupted goes on.
             let (_, dark) = p.left(now);
             p.hold(now, rest, dark);
@@ -1322,6 +1396,18 @@ impl Schedule for Multiple {
 
     fn leave(&mut self, now: f64) {
         self.alternation.leave(now);
+    }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.alternation.pass_over(now)
+    }
+
+    fn other_reinforcer(&mut self) {
+        self.alternation.other_reinforcer();
+    }
+
+    fn start_over(&mut self) {
+        self.alternation.start_over();
     }
 }
 
@@ -1448,7 +1534,8 @@ impl Schedule for Chained {
             let terminal = self.is_terminal();
             if terminal {
                 // Primary reinforcement; cycle back to link 0.
-                self.clocks.deliver(now);
+                self.clocks
+                    .deliver(&mut self.components, self.active_index, now);
                 self.enter(0, now);
                 let mut meta = inner.meta.clone();
                 meta.insert(
@@ -1508,6 +1595,7 @@ impl Schedule for Chained {
     }
 
     fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.leave(now);
         self.active_index = 0;
         self.last_now = None;
         self.clocks.restart(&mut self.components, 0, now);
@@ -1554,6 +1642,17 @@ impl Schedule for Chained {
         let index = self.active_index;
         self.clocks
             .leave(index, self.components[index].as_mut(), now);
+    }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.clocks
+            .pass_over(self.active_index, &mut self.components, now)
+    }
+
+    fn other_reinforcer(&mut self) {
+        for link in &mut self.components {
+            link.other_reinforcer();
+        }
     }
 
     fn start_over(&mut self) {
@@ -1674,7 +1773,8 @@ impl Schedule for Tandem {
         if inner.reinforced {
             let terminal = self.is_terminal();
             if terminal {
-                self.clocks.deliver(now);
+                self.clocks
+                    .deliver(&mut self.components, self.active_index, now);
                 self.enter(0, now);
                 let mut meta = inner.meta.clone();
                 meta.insert(
@@ -1732,6 +1832,7 @@ impl Schedule for Tandem {
     }
 
     fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.leave(now);
         self.active_index = 0;
         self.last_now = None;
         self.clocks.restart(&mut self.components, 0, now);
@@ -1778,6 +1879,17 @@ impl Schedule for Tandem {
         let index = self.active_index;
         self.clocks
             .leave(index, self.components[index].as_mut(), now);
+    }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.clocks
+            .pass_over(self.active_index, &mut self.components, now)
+    }
+
+    fn other_reinforcer(&mut self) {
+        for link in &mut self.components {
+            link.other_reinforcer();
+        }
     }
 
     fn start_over(&mut self) {

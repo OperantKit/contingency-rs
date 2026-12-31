@@ -314,3 +314,192 @@ fn what_is_due_by_the_clock_does_not_depend_on_the_ticks() {
     assert_eq!(run(&spec, &responses, &[35.97]), sparse);
     assert_eq!(run(&spec, &responses, &grid(0.25, 47.5)), sparse);
 }
+
+fn by(ty: &str, interval: f64) -> Value {
+    timed(ty, interval, true, 0.0)
+}
+
+fn both(ty: &str, first: Value, second: Value) -> Value {
+    json!({"type": ty, "params": {"first": first, "second": second}})
+}
+
+fn tandem(links: &[Value]) -> Value {
+    json!({"type": "Tandem", "params": {"components": links.to_vec()}})
+}
+
+fn conc(left: Value, right: Value, cod: f64) -> Value {
+    json!({"type": "Concurrent", "params": {
+        "components": {"L": left, "R": right}, "cod": cod}})
+}
+
+/// The times of reinforcement with responses on `operandum` at `times`.
+fn times_on(spec: &Value, responses: &[(f64, &str)], ticks: &[f64]) -> Vec<f64> {
+    run_on(spec, responses, ticks)
+        .into_iter()
+        .filter(|(_, out)| out.reinforced)
+        .map(|(t, _)| t)
+        .collect()
+}
+
+fn on_m(times: &[f64]) -> Vec<(f64, &'static str)> {
+    times.iter().map(|&t| (t, "m")).collect()
+}
+
+/// `from`, `from` + `every`, ... up to `to`.
+fn span(from: f64, every: f64, to: f64) -> Vec<f64> {
+    grid(every, to - from)
+        .into_iter()
+        .map(|t| from + t)
+        .collect()
+}
+
+#[test]
+fn a_reinforcer_from_outside_waits_for_the_component_in_force() {
+    // 5: component 0 (2 s); component 1 (6 s) is entered. 20: the FR 1 from
+    // outside, so component 1 waits its own 6 s: 20 + 6 + 5 = 31.
+    let inner = mult(
+        &[timed("FI", 5.0, false, 0.0), timed("FI", 5.0, false, 0.0)],
+        json!({"reinforcer_duration": [2.0, 6.0]}),
+    );
+    let spec = mult(&[inner, fr(1)], json!({}));
+    let mut responses = vec![5.0, 20.0];
+    responses.extend(span(21.0, 1.0, 31.0));
+    assert_eq!(times_on(&spec, &on_m(&responses), &[]), [5.0, 20.0, 31.0]);
+}
+
+#[test]
+fn a_reinforcer_from_outside_stops_every_component_of_a_concurrent() {
+    let fi = || timed("FI", 10.0, false, 4.0);
+    let spec = mult(&[conc(fi(), fi(), 0.0), fr(1)], json!({}));
+    // The FR 1 delivers at 12, and the food is there until 16.
+    for key in ["L", "R"] {
+        let responses = [(10.0, "L"), (12.0, "L"), (13.0, key)];
+        assert_eq!(times_on(&spec, &responses, &[]), [10.0, 12.0], "{key}");
+    }
+    // R was set up at 10; it is there as soon as the food is over.
+    let responses = [(10.0, "L"), (12.0, "L"), (16.0, "R")];
+    assert_eq!(times_on(&spec, &responses, &[]), [10.0, 12.0, 16.0]);
+}
+
+#[test]
+fn a_held_reinforcer_is_presented_when_it_is_delivered() {
+    let spec = conc(timed("FT", 4.0, false, 2.0), ext(), 3.0);
+    // 4: held by the COD, so nothing is presented and the next interval
+    // ends at 8. That one is delivered on the tick, and is over at 10.
+    let responses = [(1.0, "R"), (4.0, "L")];
+    assert_eq!(times_on(&spec, &responses, &grid(1.0, 14.0)), [8.0, 14.0]);
+    // The held one is collected at 7. Its 2 s are left out of the interval
+    // that began at 4: 4 + 4 + 2 = 10.
+    let responses = [(1.0, "R"), (4.0, "L"), (7.0, "L")];
+    assert_eq!(times_on(&spec, &responses, &grid(1.0, 11.0)), [7.0, 10.0]);
+}
+
+#[test]
+fn what_ends_while_a_conjunctive_waits_is_dropped_across_components() {
+    // On the clock of the component: the FI is met at 5 and the reinforcer
+    // delivered at 15 (24 on the session's), so the next end is 20.
+    let spec = mult(
+        &[both("Conjunctive", by("FI", 5.0), fr(3)), ext()],
+        json!({"component_duration": 9.0}),
+    );
+    let responses = [5.0, 23.5, 24.0, 24.2, 24.4, 24.6, 25.0];
+    assert_eq!(
+        times_on(&spec, &on_m(&responses), &[8.0, 9.0, 18.0]),
+        [24.0]
+    );
+}
+
+#[test]
+fn what_ends_while_a_conjunctive_waits_is_dropped_inside_a_compound() {
+    let alternative = both("Alternative", by("FT", 4.0), ext());
+    for held in [by("FT", 4.0), alternative] {
+        let spec = both("Conjunctive", fr(1), held);
+        let responses = on_m(&span(44.0, 1.0, 53.0));
+        assert_eq!(
+            times_on(&spec, &responses, &grid(1.0, 43.0)),
+            [44.0, 48.0, 52.0]
+        );
+    }
+}
+
+#[test]
+fn a_waiting_conjunctive_keeps_the_clock_when_its_tandem_is_restarted() {
+    // The FT 8 delivers. The FI goes on to 10, and the FR 1 follows.
+    let held = both("Conjunctive", by("FI", 5.0), fr(3));
+    let tandem = tandem(&[held, fr(1)]);
+    let spec = both("Alternative", tandem, timed("FT", 8.0, false, 0.0));
+    let mut responses = vec![5.0];
+    responses.extend(span(8.5, 0.5, 12.0));
+    assert_eq!(times_on(&spec, &on_m(&responses), &[0.0, 8.0]), [8.0, 10.5]);
+}
+
+#[test]
+fn a_cancelled_delay_starts_over_for_the_response_schedules_too() {
+    // 4: the delay begins, 6: it is cancelled, 12: a new one begins. The
+    // FI 3 is a whole interval again.
+    for schedule in ["FI", "VI"] {
+        let other = if schedule == "FI" {
+            by("FI", 3.0)
+        } else {
+            json!({"type": "VI", "params": {"mean_interval": 3.0,
+                "n_intervals": 1, "seed": 1, "timing": "by_the_clock"}})
+        };
+        let delay = both("Alternative", by("FT", 5.0), other);
+        let spec = mult(
+            &[tandem(&[fr(1), delay]), ext()],
+            json!({"component_duration": 6.0, "unobtained": "cancel"}),
+        );
+        let responses = on_m(&[4.0, 12.0, 13.0, 13.5, 14.0, 15.0]);
+        assert_eq!(
+            times_on(&spec, &responses, &[0.0, 5.0, 6.0]),
+            [15.0],
+            "{schedule}"
+        );
+    }
+}
+
+#[test]
+fn a_reinforcer_of_the_base_does_not_stop_the_probe() {
+    let interpolate = json!({"type": "Interpolate", "params": {
+        "base": timed("FI", 5.0, false, 4.0),
+        "probe": timed("FI", 3.0, false, 4.0),
+        "interval": 10.0, "probe_duration": 5.0, "first_probe_at": 6.0}});
+    let spec = mult(
+        &[interpolate, ext()],
+        json!({"component_duration": 100.0, "reinforcer_duration": 2.0}),
+    );
+    // 5 to 7: the Multiple stands still. The probe begins at 8.
+    let responses = on_m(&span(1.0, 1.0, 9.0));
+    assert_eq!(times_on(&spec, &responses, &[0.0]), [5.0, 8.0]);
+}
+
+#[test]
+fn the_components_of_a_waiting_multiple_do_not_change() {
+    // The Multiple is met at 1, in its first component. It is not stepped
+    // until the FR 6 is met at 30, so its random order draws nothing more.
+    let waiting = |ticks: &[f64]| {
+        let multiple = mult(
+            &[fr(1), fr(3), ext()],
+            json!({"component_duration": 4.0, "order": "random", "seed": 5}),
+        );
+        let spec = both("Conjunctive", multiple, fr(6));
+        let responses = on_m(&[1.0, 26.0, 27.0, 28.0, 29.0, 30.0]);
+        let after = on_m(&span(31.0, 1.0, 80.0));
+        times_on(&spec, &[responses, after].concat(), ticks)
+    };
+    assert_eq!(waiting(&[]), waiting(&grid(1.0, 25.0)));
+    assert_eq!(waiting(&[])[0], 30.0);
+}
+
+#[test]
+fn a_held_reinforcer_keeps_the_duration_of_its_component() {
+    // 4: component 0 (2 s) is met and held, component 1 (6 s) begins.
+    // 7: collected, and over at 9. The FT 4 has run for 3, so it ends at 10.
+    let inner = mult(
+        &[timed("FT", 4.0, false, 0.0), timed("FT", 4.0, false, 0.0)],
+        json!({"reinforcer_duration": [2.0, 6.0]}),
+    );
+    let spec = conc(inner, ext(), 3.0);
+    let responses = [(1.0, "R"), (4.0, "L"), (7.0, "L")];
+    assert_eq!(times_on(&spec, &responses, &grid(1.0, 15.0)), [7.0, 10.0]);
+}

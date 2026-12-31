@@ -79,7 +79,8 @@ Components take turns, each with its own S^D. The settings below decide how:
   p. 58) ran 3 min of the first component followed by 3 min of the
   second; Ferster and Skinner (1957) also report changes every 4 min
   without respect to reinforcement. Periods count from time 0 (or from
-  a restart by an enclosing compound), as the component clocks do.
+  a restart by an enclosing compound), as the component clocks do. A step
+  that passes more than 1,000,000 periods is a `State` error.
 - **Which component comes next.** By default the cyclic order (wrapping
   to 0 after the last). With the random order, each next component is
   drawn with equal probability from all components, the one just left

@@ -270,6 +270,18 @@ impl Schedule for Mixed {
     fn leave(&mut self, now: f64) {
         self.alternation.leave(now);
     }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.alternation.pass_over(now)
+    }
+
+    fn other_reinforcer(&mut self) {
+        self.alternation.other_reinforcer();
+    }
+
+    fn start_over(&mut self) {
+        self.alternation.start_over();
+    }
 }
 
 #[cfg(test)]

@@ -100,10 +100,19 @@ impl Held {
     }
 
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<()> {
-        if !self.satisfied {
-            self.satisfied = self.component.step(now, event)?.reinforced;
+        if self.satisfied {
+            return self.component.pass_over(now);
         }
+        self.satisfied = self.component.step(now, event)?.reinforced;
         Ok(())
+    }
+
+    fn leave(&mut self, now: f64) {
+        if self.satisfied {
+            // If it is too much, the next step says so.
+            let _ = self.component.pass_over(now);
+        }
+        self.component.leave(now);
     }
 
     fn reset(&mut self) {
@@ -186,8 +195,23 @@ impl Schedule for Conjunctive {
     }
 
     fn leave(&mut self, now: f64) {
-        self.first.component.leave(now);
-        self.second.component.leave(now);
+        self.first.leave(now);
+        self.second.leave(now);
+    }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.first.component.pass_over(now)?;
+        self.second.component.pass_over(now)
+    }
+
+    fn other_reinforcer(&mut self) {
+        self.first.component.other_reinforcer();
+        self.second.component.other_reinforcer();
+    }
+
+    fn start_over(&mut self) {
+        self.first.component.start_over();
+        self.second.component.start_over();
     }
 }
 

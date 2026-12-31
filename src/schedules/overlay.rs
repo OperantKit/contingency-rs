@@ -174,6 +174,16 @@ impl Schedule for Overlay {
         self.punisher.leave(now);
     }
 
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.base.pass_over(now)?;
+        self.punisher.pass_over(now)
+    }
+
+    fn other_reinforcer(&mut self) {
+        self.base.other_reinforcer();
+        self.punisher.other_reinforcer();
+    }
+
     fn start_over(&mut self) {
         self.base.start_over();
     }

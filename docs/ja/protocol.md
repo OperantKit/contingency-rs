@@ -121,7 +121,8 @@ class Schedule(Protocol):
 
 `Conjunctive` は、強化した成分を「満たした」ものとして覚え、自分が強化子を
 出すまでその成分を step しない。そのため `now` は、その成分が強化した step より
-後になることがある。強化子の後は成分に `activate(now, 0)` も呼ぶので、
+後になることがある。その間の step では、代わりに `pass_over(now)` を呼ぶ。
+時計で計るスケジュールは、その間に終わった間隔を捨てる。強化子の後は成分に `activate(now, 0)` も呼ぶので、
 FT・VT・RT・DRO は次の step からではなく、強化子の時点から計る。
 
 ### `activate(now, since_reinforcer)` (Rust)

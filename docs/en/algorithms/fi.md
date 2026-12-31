@@ -86,7 +86,9 @@ at 10, 24, 38, 52. Responses during the presentation are not reinforced.
 In a compound:
 
 - `Concurrent`, and `Interpolate` with a probe duration: only the
-  schedule's own reinforcers stop its timer.
+  schedule's own reinforcers stop its timer. A reinforcer from outside the
+  compound stops the timers of all. A reinforcer held under the COD is
+  presented, and stops the timer, when it is delivered.
 - `Alternative`, `Conjunctive`: the compound's reinforcer counts once,
   whichever component delivered it.
 - `Multiple`, `Chained`, `Tandem`, `Mixed`: a component that is entered

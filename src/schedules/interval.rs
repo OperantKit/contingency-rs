@@ -105,10 +105,6 @@ struct Presentation {
     duration: f64,
     began: f64,
     ends: f64,
-    /// Whether the last thing that happened was a reinforcer of this
-    /// schedule: a compound that waits for its other requirement does not
-    /// step it meanwhile, and drops what comes due (by the clock).
-    just_delivered: bool,
 }
 
 impl Default for Presentation {
@@ -118,7 +114,6 @@ impl Default for Presentation {
             duration: 0.0,
             began: f64::NEG_INFINITY,
             ends: f64::NEG_INFINITY,
-            just_delivered: false,
         }
     }
 }
@@ -198,7 +193,6 @@ impl Presentation {
     fn reset(&mut self) {
         self.began = f64::NEG_INFINITY;
         self.ends = f64::NEG_INFINITY;
-        self.just_delivered = false;
     }
 }
 
@@ -290,7 +284,6 @@ impl Schedule for FI {
         check_event(now, event)?;
         self.last_now = Some(now);
         self.clock_mark = now;
-        self.presentation.just_delivered = false;
 
         if event.is_none() {
             return Ok(Outcome::empty());
@@ -299,7 +292,6 @@ impl Schedule for FI {
         if now + TIME_TOL >= self.arm_time && !self.presentation.in_progress(now) {
             let reinforcer = Reinforcer::at(now);
             let end = self.presentation.begin(now);
-            self.presentation.just_delivered = true;
             self.arm_time = if self.presentation.by_the_clock() {
                 self.next_on_the_clock(now)
             } else {
@@ -324,22 +316,16 @@ impl Schedule for FI {
     }
 
     /// By the clock the interval in progress goes on, on the clock `now`
-    /// is on, whichever component delivered. After its own reinforcer,
-    /// which a compound may have held, the intervals that ended meanwhile
-    /// are dropped.
+    /// is on, whichever component delivered.
     fn restart(&mut self, now: f64, _reinforced: bool) {
         let end = self.presentation.begin(now);
         if self.presentation.by_the_clock() {
             let shift = Presentation::clock_shift(now, self.clock_mark);
             self.origin += shift;
             self.arm_time += shift;
-            if self.presentation.just_delivered && now + TIME_TOL >= self.arm_time {
-                self.arm_time = self.next_on_the_clock(now);
-            }
         } else {
             self.arm_time = end + self.interval;
         }
-        self.presentation.just_delivered = false;
         self.clock_mark = now;
         self.last_now = None;
     }
@@ -371,8 +357,23 @@ impl Schedule for FI {
     }
 
     fn leave(&mut self, now: f64) {
-        self.presentation.just_delivered = false;
-        self.clock_mark = now;
+        self.clock_mark = self.clock_mark.max(now);
+    }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.leave(now);
+        if self.presentation.by_the_clock() {
+            self.cancel_set_up(now);
+        }
+        Ok(())
+    }
+
+    fn start_over(&mut self) {
+        if self.presentation.by_the_clock() {
+            self.origin = self.clock_mark;
+            self.arm_time = self.origin + self.interval;
+            self.presentation.reset();
+        }
     }
 }
 
@@ -489,8 +490,12 @@ impl VI {
     }
 
     /// By the clock, add intervals of the series until one ends after
-    /// `after`. Stops at an interval too short to move the time.
+    /// `after`. Stops at an interval too short to move the time. Does
+    /// nothing if those are too many, which the next step reports.
     fn advance_past(&mut self, after: f64) {
+        if check_passed(after - self.arm_time, self.mean_interval).is_err() {
+            return;
+        }
         while self.arm_time <= after {
             let next = self.arm_time + self.next_interval();
             if next <= self.arm_time {
@@ -529,7 +534,6 @@ impl Schedule for VI {
         }
         self.last_now = Some(now);
         self.clock_mark = now;
-        self.presentation.just_delivered = false;
 
         if event.is_none() {
             return Ok(Outcome::empty());
@@ -538,7 +542,6 @@ impl Schedule for VI {
         if now + TIME_TOL >= self.arm_time && !self.presentation.in_progress(now) {
             let reinforcer = Reinforcer::at(now);
             let end = self.presentation.begin(now);
-            self.presentation.just_delivered = true;
             if self.presentation.by_the_clock() {
                 self.advance_past(now + TIME_TOL);
             } else {
@@ -565,22 +568,16 @@ impl Schedule for VI {
     }
 
     /// By the clock the interval in progress goes on, on the clock `now`
-    /// is on, whichever component delivered. After its own reinforcer,
-    /// which a compound may have held, the intervals that ended meanwhile
-    /// are dropped.
+    /// is on, whichever component delivered.
     fn restart(&mut self, now: f64, reinforced: bool) {
         let end = self.presentation.begin(now);
         if self.presentation.by_the_clock() {
             self.arm_time += Presentation::clock_shift(now, self.clock_mark);
-            if self.presentation.just_delivered {
-                self.advance_past(now + TIME_TOL);
-            }
         } else if reinforced {
             self.arm_time = end + self.sequence[self.cursor - 1];
         } else {
             self.arm_time = end + self.next_interval();
         }
-        self.presentation.just_delivered = false;
         self.clock_mark = now;
         self.last_now = None;
     }
@@ -612,8 +609,26 @@ impl Schedule for VI {
     }
 
     fn leave(&mut self, now: f64) {
-        self.presentation.just_delivered = false;
-        self.clock_mark = now;
+        self.clock_mark = self.clock_mark.max(now);
+    }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.leave(now);
+        if self.presentation.by_the_clock() {
+            check_passed(now - self.arm_time, self.mean_interval)?;
+            self.advance_past(now + TIME_TOL);
+        }
+        Ok(())
+    }
+
+    fn start_over(&mut self) {
+        if self.presentation.by_the_clock() {
+            let current = self.sequence[self.cursor - 1];
+            let begun = self.arm_time != self.clock_mark + current;
+            let interval = if begun { self.next_interval() } else { current };
+            self.arm_time = self.clock_mark + interval;
+            self.presentation.reset();
+        }
     }
 }
 
@@ -868,6 +883,14 @@ impl<S: ArmableSchedule> Schedule for LimitedHold<S> {
 
     fn leave(&mut self, now: f64) {
         self.inner.leave(now);
+    }
+
+    fn pass_over(&mut self, now: f64) -> Result<()> {
+        self.inner.pass_over(now)
+    }
+
+    fn start_over(&mut self) {
+        self.inner.start_over();
     }
 }
 
