@@ -30,11 +30,13 @@
 //!   `"keep"` are the defaults and are left out. It applies to the `Mult` or `Mix` it is written
 //!   on, or to the only one inside what it is written on. A random order
 //!   takes its seed after the components have taken theirs.
-//! * With `@components`, `@reinforcer(duration=,
-//!   clock_resume="post_consumption")` is written as
-//!   `reinforcer_duration`: the time of the reinforcers is not part of
-//!   `duration` or of the intervals. The nearest `@reinforcer` decides for
-//!   each component. Without `@components`, `clock_resume` is ignored.
+//! * `@reinforcer(duration=, clock_resume=)` says when the clock runs again
+//!   after a reinforcer. `"post_consumption"` leaves the duration of the
+//!   reinforcer out: it is written as `reinforcer_duration` of the outermost
+//!   `Multiple` / `Mixed`, which stops its whole components, and of an `FI`,
+//!   `VI`, `FT`, `VT` or `RT` outside them. `"availability"` is written as
+//!   `timing: "by_the_clock"` of these five. `"delivery"` is what the
+//!   schedules do without a setting. The nearest `@reinforcer` decides.
 //! * `BO` of a `Mult` or `Mix` is written as `blackout`; `BO = 0s` is the
 //!   same as none and is left out.
 //! * `LH`, `COD`, `FRCO` and `BO` declared before the schedule are written
@@ -44,8 +46,10 @@
 //! # What has no spec form
 //!
 //! These return [`BridgeError::Unrepresentable`]: `at_end="finish"` with a `@reinforcer(duration=)` that
-//! does not stop the clock, `per_session` or `clock_resume="post_consumption"` with
-//! `@components` on a `Mult` / `Mix` that is not the whole schedule, `Overlay` with a `target` other than `all` /
+//! does not stop the clock, `per_session` of a `Mult` / `Mix` that is not the
+//! whole schedule, `clock_resume` on a schedule whose clock has no such setting
+//! (`RI`, `DRO`, `DRL`, a timeout, ...) outside a `Mult` / `Mix`, or that
+//! differs between the parts of a compound other than `Conc`, `Overlay` with a `target` other than `all` /
 //! `changeover`, any other combinator parameter the spec has no key for,
 //! `Pctl` with a target other than `IRT`, `Adj` with target `delay` or
 //! `amount`, and the declaration form `MTS(samples=...)`.
@@ -70,6 +74,7 @@
 //! ```
 
 mod components;
+mod reinforcer_time;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -96,7 +101,8 @@ use crate::schedules::LAG_MAX;
 use crate::spec::from_spec;
 use crate::{ContingencyError, Schedule};
 
-use components::{Components, Time};
+use components::Components;
+use reinforcer_time::{Clocks, Time};
 
 /// Why a contingency-dsl program did not become a schedule.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -248,11 +254,13 @@ pub fn to_spec(program: &Program, time_unit_seconds: f64) -> Result<Value> {
     };
     let schedule = apply_program_decls(program, schedule.clone())?;
     let scope = algorithm_scope(&program.program_annotations, None)?;
+    let clocks = Clocks::new(&program.program_annotations, &schedule)?;
     let components = Components::new(&program.program_annotations, &schedule);
     components.annotate(&program.program_annotations, &schedule)?;
     let translator = Translator {
         time_unit_seconds,
         components,
+        clocks,
     };
     translator.expr(&schedule, scope.as_ref())
 }
@@ -774,6 +782,7 @@ fn map_punish(payload: &mut JsonValue, f: ChildFn) -> Result<()> {
 
 struct Translator<'a> {
     components: Components<'a>,
+    clocks: Clocks,
     time_unit_seconds: f64,
 }
 
@@ -792,12 +801,31 @@ impl Translator<'_> {
         real(self.scaled(value, unit)?)
     }
 
+    fn written(&self, (value, unit): &Time) -> Result<Value> {
+        self.time(*value, unit.as_deref())
+    }
+
+    /// The spec of an interval or time schedule: `params`, and what its
+    /// `@reinforcer` asks of its clock.
+    fn timed<const N: usize>(&self, ty: &str, params: [(&str, Value); N]) -> Result<Value> {
+        let clock = self.clocks.clock()?;
+        let mut out = spec(ty, params);
+        if clock.by_the_clock {
+            out["params"]["timing"] = Value::from("by_the_clock");
+        }
+        if clock.duration.0 != 0.0 {
+            out["params"]["reinforcer_duration"] = self.written(&clock.duration)?;
+        }
+        Ok(out)
+    }
+
     fn expr(&self, node: &ScheduleExpr, scope: Option<&Scope>) -> Result<Value> {
         match node {
             ScheduleExpr::Annotated(a) => {
                 self.components.annotate(&a.annotations, &a.expr)?;
                 let inner = algorithm_scope(&a.annotations, scope)?;
-                self.expr(&a.expr, inner.as_ref())
+                self.clocks
+                    .under(&a.annotations, || self.expr(&a.expr, inner.as_ref()))
             }
             ScheduleExpr::Atomic(a) => self.atomic(a, scope),
             ScheduleExpr::Special(s) => Ok(spec(
@@ -895,8 +923,8 @@ impl Translator<'_> {
                 }
                 Ok(spec("FR", [("n", Value::from(n))]))
             }
-            (Distribution::Fixed, Domain::Interval) => Ok(spec("FI", [("interval", time()?)])),
-            (Distribution::Fixed, Domain::Time) => Ok(spec("FT", [("interval", time()?)])),
+            (Distribution::Fixed, Domain::Interval) => self.timed("FI", [("interval", time()?)]),
+            (Distribution::Fixed, Domain::Time) => self.timed("FT", [("interval", time()?)]),
             (Distribution::Variable, domain) => {
                 let (ty, key, mean) = match domain {
                     Domain::Ratio => ("VR", "mean", real(a.value)?),
@@ -904,10 +932,12 @@ impl Translator<'_> {
                     Domain::Time => ("VT", "mean_interval", time()?),
                 };
                 let (seed, n_intervals) = fleshler_hoffman(ty, scope)?;
-                Ok(spec(
-                    ty,
-                    [(key, mean), ("seed", seed), ("n_intervals", n_intervals)],
-                ))
+                let params = [(key, mean), ("seed", seed), ("n_intervals", n_intervals)];
+                if domain == Domain::Ratio {
+                    Ok(spec(ty, params))
+                } else {
+                    self.timed(ty, params)
+                }
             }
             (Distribution::Random, Domain::Ratio) => {
                 if a.value.is_nan() || a.value <= 0.0 {
@@ -924,14 +954,14 @@ impl Translator<'_> {
                     ],
                 ))
             }
-            (Distribution::Random, domain) => Ok(spec(
+            (Distribution::Random, domain) => {
+                let params = [("mean_interval", time()?), ("seed", next_seed(scope)?)];
                 if domain == Domain::Interval {
-                    "RI"
+                    Ok(spec("RI", params))
                 } else {
-                    "RT"
-                },
-                [("mean_interval", time()?), ("seed", next_seed(scope)?)],
-            )),
+                    self.timed("RT", params)
+                }
+            }
         }
     }
 
@@ -941,11 +971,16 @@ impl Translator<'_> {
             Combinator::Mult | Combinator::Mix => self.components.take(),
             _ => None,
         };
-        let components: Vec<Value> = c
-            .components
-            .iter()
-            .map(|e| self.expr(e, scope))
-            .collect::<Result<_>>()?;
+        let translate = || {
+            c.components
+                .iter()
+                .map(|e| self.expr(e, scope))
+                .collect::<Result<Vec<Value>>>()
+        };
+        let (components, reinforcers) = match c.combinator {
+            Combinator::Mult | Combinator::Mix => self.clocks.stopped_by(c, translate)?,
+            _ => (translate()?, None),
+        };
         let empty = BTreeMap::new();
         let params = c.params.as_ref().unwrap_or(&empty);
         let name = c.combinator.as_str();
@@ -989,14 +1024,12 @@ impl Translator<'_> {
                     Combinator::Mult => stimulus_names(components.len()),
                     _ => Value::Null,
                 };
-                let (mut duration, mut order, mut seed, mut reinforcers) =
-                    (Value::Null, Value::Null, Value::Null, Value::Null);
+                let (mut duration, mut order, mut seed) = (Value::Null, Value::Null, Value::Null);
                 let (mut max_in_a_row, mut per_session) = (Value::Null, Value::Null);
                 let (mut at_end, mut unobtained) = (Value::Null, Value::Null);
                 if let Some(p) = presentation {
-                    let time = |(value, unit): &Time| self.time(*value, unit.as_deref());
                     if let Some(d) = &p.duration {
-                        duration = time(d)?;
+                        duration = self.written(d)?;
                     }
                     if p.random {
                         order = Value::from("random");
@@ -1010,15 +1043,21 @@ impl Translator<'_> {
                     if p.cancel {
                         unobtained = Value::from("cancel");
                     }
-                    if let Some(durations) = &p.reinforcers {
-                        let all = durations.iter().map(time).collect::<Result<Vec<_>>>()?;
-                        reinforcers = if all.iter().all(|d| *d == all[0]) {
+                }
+                let reinforcers = match reinforcers {
+                    None => Value::Null,
+                    Some(durations) => {
+                        let all = durations
+                            .iter()
+                            .map(|d| self.written(d))
+                            .collect::<Result<Vec<_>>>()?;
+                        if all.iter().all(|d| *d == all[0]) {
                             all[0].clone()
                         } else {
                             Value::from(all)
-                        };
+                        }
                     }
-                }
+                };
                 // BO = 0 means no blackout, the same as omitting it.
                 let blackout = match params.get("BO") {
                     None => Value::Null,

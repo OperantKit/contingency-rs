@@ -1,4 +1,4 @@
-//! `@components` and `@reinforcer(clock_resume="post_consumption")` in
+//! `@components`, and the time of the reinforcers in its components, in
 //! contingency-dsl text. The corpus (`conformance/dsl/components.json`)
 //! pins the specs; here are what the schedules then do, and the texts that
 //! are errors.

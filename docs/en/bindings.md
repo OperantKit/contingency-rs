@@ -30,7 +30,15 @@ use contingency::dsl::from_dsl_str;
 let schedule = from_dsl_str("@algorithm(\"fleshler-hoffman\", n=12, seed=42)\nConc(VI 30-s, VI 60-s, COD=2-s)")?;
 ```
 
-`@components` says when the components of `Mult` or `Mix` change, and `@reinforcer(clock_resume="post_consumption")` leaves the time of the reinforcers out. `BO` puts a blackout between them:
+`@reinforcer(duration=, clock_resume="post_consumption")` leaves the time of the reinforcers out of the intervals, so this `FI 5-s` reinforces 9 s after the last reinforcer:
+
+```rust,ignore
+let schedule = from_dsl_str("@reinforcer(\"food\", duration=4-s, clock_resume=\"post_consumption\")\nFI 5-s")?;
+```
+
+`clock_resume="availability"` times each interval from the end of the preceding one. A schedule whose clock has no such setting, such as `RI` or `DRO`, is rejected.
+
+`@components` says when the components of `Mult` or `Mix` change; the time of the reinforcers is left out of them too. `BO` puts a blackout between them:
 
 ```rust,ignore
 let schedule = from_dsl_str("@reinforcer(\"food\", duration=4-s, clock_resume=\"post_consumption\")\nMult(VI 30-s, EXT, BO=10-s) @components(duration=60-s, order=\"random\")")?;

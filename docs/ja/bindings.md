@@ -30,7 +30,15 @@ use contingency::dsl::from_dsl_str;
 let schedule = from_dsl_str("@algorithm(\"fleshler-hoffman\", n=12, seed=42)\nConc(VI 30-s, VI 60-s, COD=2-s)")?;
 ```
 
-`Mult`・`Mix` の成分がいつ替わるかは `@components` で決めます。強化子の時間を除いて計るには `@reinforcer(clock_resume="post_consumption")` を足します。成分のあいだの暗期は `BO` で入れます。
+`@reinforcer(duration=, clock_resume="post_consumption")` を付けると、強化子の時間を間隔から除きます。次の `FI 5-s` は、前の強化の 9 秒後に強化します。
+
+```rust,ignore
+let schedule = from_dsl_str("@reinforcer(\"food\", duration=4-s, clock_resume=\"post_consumption\")\nFI 5-s")?;
+```
+
+`clock_resume="availability"` では、間隔を前の間隔の終わりから計ります。`RI` や `DRO` のように、時計にこの設定が無いスケジュールは断ります。
+
+`Mult`・`Mix` の成分がいつ替わるかは `@components` で決めます。強化子の時間は、成分の時間からも除きます。成分のあいだの暗期は `BO` で入れます。
 
 ```rust,ignore
 let schedule = from_dsl_str("@reinforcer(\"food\", duration=4-s, clock_resume=\"post_consumption\")\nMult(VI 30-s, EXT, BO=10-s) @components(duration=60-s, order=\"random\")")?;
