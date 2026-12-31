@@ -52,6 +52,7 @@
 
 ### Fixed
 
+- `Multiple` and `Mixed` with `component_duration` inside another `Multiple` or `Mixed` change components at the time their periods ended when nobody stepped them there. A period of the inner schedule that was over before the outer one left it took effect only at the return, so FT, VT, RT and DRO in it began too late: `Multiple([Mixed([FT 3.9, EXT], component_duration=3.1), EXT], component_duration=10.8)` stepped at 24.0 for the first time is reinforced there. Steps that fall on every change give the same results as before. `tests/conformance.rs` replays the new fixture `compound/multiple_nested_periods.json`.
 - `Conjunctive` keeps a requirement that has been met until the reinforcer, in whichever order the two are met, as in the originals (Ferster & Skinner, 1957; Herrnstein & Morse, 1958; Zeiler, 1976): `Conj(FR 3, FI 5)` with one response per second reinforces at 5, 10, 15 s. It reinforced only when both components reinforced on the same step, and a component that was met alone started over, so most of the reinforcers were missing. A component that has been met is not stepped again before the reinforcer, so a random series advances once per reinforcer. When a time schedule (FT, VT, RT) is met last, the reinforcer comes without a response, and the next time is counted from the reinforcer. **Results of conjunctive schedules change.**
 - `Multiple` and `Mixed` with `component_duration` return a `State` error for a step at infinity instead of never returning.
 - `contingency-hil --port 0` prints the port that the system chose instead of 0.

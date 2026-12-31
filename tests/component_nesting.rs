@@ -238,3 +238,190 @@ fn a_time_without_end_is_an_error() {
     let mut s = from_spec(&spec).unwrap();
     assert!(s.step(f64::INFINITY, None).is_err());
 }
+
+/// `mix` of FT 3.9 and EXT, 3.1 each, for 10.8 at a time in turn with EXT.
+///
+/// Without a step before 24, FT is in force from 0 to 3.1, from 6.2 to 9.3
+/// and, after the outer component from 10.8 to 21.6, from 23.2 on. It is
+/// entered at 6.2, where its clock shows 3.1, so FT 3.9 is over at 7.0 on
+/// its clock: 3.1 at 9.3, and 0.8 more at 24.0.
+#[test]
+fn an_inner_period_that_ended_before_the_outer_one_counts() {
+    let inner = mixed(
+        json!([timed("FT", 3.9), ext()]),
+        json!({"component_duration": 3.1}),
+    );
+    let spec = schedule(
+        "Multiple",
+        json!({"components": [inner, ext()], "component_duration": 10.8}),
+    );
+    assert_eq!(run(&spec, &[(23.9, "")]), ".");
+    assert_eq!(run(&spec, &[(24.0, "")]), "!");
+    // The next interval begins at 24.0 and is cut at 26.3 (2.3 of 3.9).
+    assert_eq!(run(&spec, &[(24.0, ""), (26.2, ""), (30.9, "")]), "!..");
+}
+
+/// Alternations by time worked out piece by piece, to compare with.
+enum Reference {
+    Ft {
+        interval: f64,
+        clock: f64,
+        from: Option<f64>,
+    },
+    Ext,
+    Alternation {
+        parts: Vec<Reference>,
+        duration: f64,
+        active: usize,
+        left: f64,
+    },
+}
+
+impl Reference {
+    /// The schedule comes into force.
+    fn enter(&mut self) {
+        match self {
+            Self::Ft { clock, from, .. } => {
+                from.get_or_insert(*clock);
+            }
+            Self::Ext => {}
+            Self::Alternation { parts, active, .. } => parts[*active].enter(),
+        }
+    }
+
+    /// The next component, if the time of the active one is over.
+    fn change(&mut self) {
+        if let Self::Alternation {
+            parts,
+            duration,
+            active,
+            left,
+        } = self
+        {
+            if *left == 0.0 {
+                *active = (*active + 1) % parts.len();
+                *left = *duration;
+                parts[*active].enter();
+            }
+        }
+    }
+
+    /// `time` passes with the schedule in force.
+    fn pass(&mut self, mut time: f64) {
+        while time > 0.0 {
+            self.change();
+            match self {
+                Self::Ft { clock, .. } => {
+                    *clock += time;
+                    return;
+                }
+                Self::Ext => return,
+                Self::Alternation {
+                    parts,
+                    active,
+                    left,
+                    ..
+                } => {
+                    let piece = time.min(*left);
+                    parts[*active].pass(piece);
+                    *left -= piece;
+                    time -= piece;
+                }
+            }
+        }
+    }
+
+    /// A step without a response: whether it reinforces.
+    fn step(&mut self) -> bool {
+        self.change();
+        match self {
+            Self::Ft {
+                interval,
+                clock,
+                from,
+            } => {
+                let over = from.is_some_and(|from| *clock - from >= *interval);
+                if over || from.is_none() {
+                    *from = Some(*clock);
+                }
+                over
+            }
+            Self::Ext => false,
+            Self::Alternation { parts, active, .. } => parts[*active].step(),
+        }
+    }
+}
+
+/// Numbers in quarters, which add up without rounding.
+struct Quarters(u64);
+
+impl Quarters {
+    fn below(&mut self, n: u64) -> u64 {
+        self.0 = self
+            .0
+            .wrapping_mul(6_364_136_223_846_793_005)
+            .wrapping_add(1_442_695_040_888_963_407);
+        (self.0 >> 33) % n
+    }
+
+    fn up_to(&mut self, max: u64) -> f64 {
+        (self.below(4 * max) + 1) as f64 / 4.0
+    }
+
+    fn schedule(&mut self, depth: u32) -> (Value, Reference) {
+        if depth == 0 || self.below(4) == 0 {
+            if self.below(3) == 0 {
+                return (ext(), Reference::Ext);
+            }
+            let interval = self.up_to(8);
+            let reference = Reference::Ft {
+                interval,
+                clock: 0.0,
+                from: None,
+            };
+            return (timed("FT", interval), reference);
+        }
+        let duration = self.up_to(12);
+        let (specs, parts): (Vec<_>, Vec<_>) = (0..2 + self.below(2))
+            .map(|_| self.schedule(depth - 1))
+            .unzip();
+        let ty = ["Multiple", "Mixed"][self.below(2) as usize];
+        let spec = schedule(
+            ty,
+            json!({"components": specs, "component_duration": duration}),
+        );
+        let reference = Reference::Alternation {
+            parts,
+            duration,
+            active: 0,
+            left: duration,
+        };
+        (spec, reference)
+    }
+}
+
+/// Steps that skip whole periods, at every level of the nesting.
+#[test]
+fn nested_periods_agree_with_the_reference_at_any_step() {
+    let mut draw = Quarters(7);
+    let mut reinforced = 0;
+    for case in 0..5000 {
+        let (spec, mut reference) = draw.schedule(3);
+        let mut s: Box<dyn Schedule> = from_spec(&spec).unwrap();
+        let longest = [1, 6, 40][case % 3];
+        let mut now = 0.0;
+        for _ in 0..40 {
+            let time = draw.up_to(longest);
+            now += time;
+            reference.pass(time);
+            let want = reference.step();
+            assert_eq!(
+                s.step(now, None).unwrap().reinforced,
+                want,
+                "{spec} at {now}"
+            );
+            reinforced += u32::from(want);
+        }
+    }
+    assert!(reinforced > 1000, "{reinforced}");
+}

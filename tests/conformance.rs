@@ -328,6 +328,11 @@ fn compound_multiple_component_duration() {
 }
 
 #[test]
+fn compound_multiple_nested_periods() {
+    run_fixture("compound/multiple_nested_periods.json");
+}
+
+#[test]
 fn compound_mixed_random_order_seeded_7() {
     run_fixture("compound/mixed_random_order_seeded_7.json");
 }

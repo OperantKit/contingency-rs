@@ -1168,7 +1168,19 @@ impl Alternation {
             .restart(&mut self.components, self.active_index, clock);
     }
 
+    /// Make the changes take effect that were due before `now`, where this
+    /// schedule comes back into force. An enclosing schedule left it there,
+    /// and nobody may have stepped it since the last of them.
+    ///
+    /// A period that ends exactly at `now` had not ended when the schedule
+    /// was left. It ends at the next step.
+    fn catch_up(&mut self, now: f64) {
+        while self.stopped(now).is_none() && self.change_by_time(self.clock(now) - 2.0 * TIME_TOL) {
+        }
+    }
+
     pub(crate) fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.catch_up(now);
         let index = self.active_index;
         let mut since_reinforcer = since_reinforcer;
         if let Some(p) = self.presentation.as_mut() {
