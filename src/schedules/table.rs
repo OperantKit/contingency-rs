@@ -219,6 +219,11 @@ pub(crate) trait Rule: Send + Any {
         false
     }
 
+    /// Whether what is left of the last reinforcer goes on after a restart.
+    fn keeps_reinforcer(&self) -> bool {
+        false
+    }
+
     /// When something can happen here or inside. `now` is the last time
     /// that the rule knows of. A time that is computed goes through
     /// [`early`].
@@ -314,16 +319,15 @@ struct Row {
 
 /// Notes held back until the end of the step. They begin with a restart, and
 /// all are of the moment `now`.
-#[derive(Clone, Copy)]
 struct Waiting {
     now: f64,
     /// First [`Note::PassOver`].
     pass: bool,
     unused: bool,
     times: u32,
-    /// [`Note::Activate`] between the restarts: a clock that had not begun
-    /// began there.
-    between: Option<Option<f64>>,
+    /// What came between the restarts. Few have it, and it would make every
+    /// row larger.
+    between: Option<Box<Betweens>>,
     /// After the restarts [`Note::OtherReinforcer`],
     other: bool,
     /// [`Note::LastReinforcer`]
@@ -332,9 +336,44 @@ struct Waiting {
     activate: Option<Option<f64>>,
 }
 
+#[derive(Default)]
+struct Betweens {
+    /// The first [`Note::Activate`] between the restarts: a clock that had not
+    /// begun began there.
+    began: Option<Between>,
+    /// The last note between the restarts, after `began`, that says when the
+    /// last reinforcer came: what is left of that one goes on after a restart.
+    heard: Option<Between>,
+}
+
+/// A note between restarts.
+#[derive(Clone, Copy)]
+struct Between {
+    note: Note,
+    /// So many restarts came before.
+    after: u32,
+    /// [`Note::OtherReinforcer`] did as well.
+    other: bool,
+}
+
 impl Waiting {
+    fn new(now: f64, unused: bool, times: u32, pass: bool) -> Self {
+        Self {
+            now,
+            pass,
+            unused,
+            times,
+            between: None,
+            other: false,
+            last: None,
+            activate: None,
+        }
+    }
+
     /// Hold `note` back as well. Returns whether that is possible.
-    fn add(&mut self, note: Note) -> bool {
+    ///
+    /// `keeps`: [`Table::keeps_reinforcer`].
+    fn add(&mut self, note: Note, keeps: bool) -> bool {
         match note {
             // It does nothing after a restart at the same moment, so it can
             // go first.
@@ -343,10 +382,28 @@ impl Waiting {
                 now, times, pass, ..
             } if now == self.now => {
                 self.pass |= pass;
+                let last = self
+                    .last
+                    .take()
+                    .map(|since| Note::LastReinforcer(now, since));
+                let activate = self.activate.take().map(|since| Note::Activate(now, since));
+                let began = self.between.as_ref().is_some_and(|b| b.began.is_some());
+                let counts = keeps || (activate.is_some() && !began);
+                if let Some(note) = activate.or(last).filter(|_| counts) {
+                    let between = self.between.get_or_insert_with(Box::default);
+                    let new = Some(Between {
+                        note,
+                        after: self.times,
+                        other: self.other,
+                    });
+                    if activate.is_some() && between.began.is_none() {
+                        between.began = new;
+                        between.heard = None;
+                    } else {
+                        between.heard = new;
+                    }
+                }
                 self.times += times;
-                self.between = self.between.or(self.activate);
-                self.last = None;
-                self.activate = None;
             }
             Note::OtherReinforcer if self.activate.is_none() => self.other = true,
             Note::LastReinforcer(now, since) if now == self.now && self.activate.is_none() => {
@@ -358,32 +415,42 @@ impl Waiting {
         true
     }
 
-    /// What is held back, in order.
-    fn notes(&self) -> impl DoubleEndedIterator<Item = Note> {
-        let now = self.now;
-        let restart = |unused, times| Note::Restart {
-            now,
-            unused,
-            times,
-            pass: false,
+    /// Say what is held back, in order.
+    fn say(&self, mut say: impl FnMut(Note)) {
+        if self.pass {
+            say(Note::PassOver(self.now));
+        }
+        let mut done = 0;
+        let mut restart_up_to = |times: u32, say: &mut dyn FnMut(Note)| {
+            if times > done {
+                say(Note::Restart {
+                    now: self.now,
+                    unused: done > 0 || self.unused,
+                    times: times - done,
+                    pass: false,
+                });
+                done = times;
+            }
         };
-        let activate = |since: Option<Option<f64>>| since.map(|s| Note::Activate(now, s));
-        let first = if self.between.is_some() {
-            1
-        } else {
-            self.times
-        };
-        [
-            self.pass.then_some(Note::PassOver(now)),
-            Some(restart(self.unused, first)),
-            activate(self.between),
-            self.between.map(|_| restart(true, self.times - first)),
-            self.other.then_some(Note::OtherReinforcer),
-            self.last.map(|since| Note::LastReinforcer(now, since)),
-            activate(self.activate),
-        ]
-        .into_iter()
-        .flatten()
+        let between = self.between.as_deref();
+        let between = between.map(|between| [&between.began, &between.heard]);
+        for between in between.into_iter().flatten().flatten() {
+            restart_up_to(between.after, &mut say);
+            if between.other {
+                say(Note::OtherReinforcer);
+            }
+            say(between.note);
+        }
+        restart_up_to(self.times, &mut say);
+        if self.other {
+            say(Note::OtherReinforcer);
+        }
+        if let Some(since) = self.last {
+            say(Note::LastReinforcer(self.now, since));
+        }
+        if let Some(since) = self.activate {
+            say(Note::Activate(self.now, since));
+        }
     }
 }
 
@@ -412,6 +479,8 @@ pub struct Table {
     last_now: Option<f64>,
     /// Steps may have been left out since the last [`Table::settle_all`].
     stepped: bool,
+    /// [`Rule::keeps_reinforcer`] of any of them.
+    keeps_reinforcer: bool,
     given: ResponseEvent,
     number: Counted,
     unit: ResponseEvent,
@@ -486,6 +555,7 @@ impl Table {
             operanda: Vec::new(),
             last_now: None,
             stepped: false,
+            keeps_reinforcer: false,
             given: ResponseEvent::on("", 0.0),
             number: Counted::UNKNOWN,
             unit: ResponseEvent::on(UNIT_COMPLETION_OPERANDUM, 0.0),
@@ -520,6 +590,7 @@ impl Table {
     /// Append the rows of `other` and return its last one.
     fn take_in(&mut self, mut other: Self) -> u32 {
         other.settle_all();
+        self.keeps_reinforcer |= other.keeps_reinforcer;
         let first = self.rows.len() as u32;
         for mut row in other.rows {
             for place in row.inside.iter_mut().filter(|p| **p != NOBODY) {
@@ -622,6 +693,8 @@ impl Table {
             // The places left free have no row to ask about.
             let inside = self.inside(root);
             let needs = rule.needs_no_response(&inside);
+            let keeps = rule.keeps_reinforcer();
+            self.keeps_reinforcer |= keeps;
             self.rows[root as usize].needs_no_response = needs;
         }
         self.look(root);
@@ -864,16 +937,7 @@ impl Table {
         else {
             unreachable!("a restart comes first")
         };
-        self.rows[id as usize].waiting = Some(Waiting {
-            now,
-            pass,
-            unused,
-            times,
-            between: None,
-            other: false,
-            last: None,
-            activate: None,
-        });
+        self.rows[id as usize].waiting = Some(Waiting::new(now, unused, times, pass));
     }
 
     /// Tell next what the outermost row in [`Table::held`] holds back.
@@ -891,15 +955,12 @@ impl Table {
     /// Tell what was held back at `id` next. The first of them is not held
     /// back again.
     fn tell_all(&mut self, id: u32, waiting: &Waiting) {
-        let mut notes = waiting.notes();
-        let first = notes.next();
-        for note in notes.rev() {
-            self.work.push(Work::Tell(id, note));
+        let from = self.work.len();
+        waiting.say(|note| self.work.push(Work::Tell(id, note)));
+        if let Some(Work::Tell(_, first)) = self.work.get(from) {
+            self.work[from] = Work::CatchUp(id, *first, MAX_TRIALS_PER_STEP);
         }
-        if let Some(first) = first {
-            self.work
-                .push(Work::CatchUp(id, first, MAX_TRIALS_PER_STEP));
-        }
+        self.work[from..].reverse();
     }
 
     /// Whether the rule at `id` asks what is inside when it takes `note`.
@@ -912,8 +973,9 @@ impl Table {
 
     /// Hold `note` back at `id` if others are; otherwise it is told next.
     fn tell_or_hold(&mut self, id: u32, note: Note) {
+        let keeps = self.keeps_reinforcer;
         let waiting = &mut self.rows[id as usize].waiting;
-        if waiting.as_mut().is_some_and(|waiting| waiting.add(note)) {
+        if waiting.as_mut().is_some_and(|w| w.add(note, keeps)) {
             return;
         }
         if let Some(waiting) = waiting.take() {
@@ -1012,9 +1074,12 @@ impl Table {
             let Some(waiting) = self.rows[id as usize].waiting.take() else {
                 continue;
             };
-            for note in waiting.notes() {
-                told = told.and(self.tell(id, note));
-            }
+            waiting.say(|note| {
+                let next = self.tell(id, note);
+                if told.is_ok() {
+                    told = next;
+                }
+            });
         }
         // They looked at what is inside before it was told.
         for i in 0..self.done.len() {
@@ -1782,5 +1847,35 @@ mod tests {
             let second = on("b", 12.5).unwrap();
             assert!(second.reinforced);
         }
+    }
+
+    /// The unit of the second-order schedule is completed while `second` is
+    /// delivered. It restarts twice at that moment and hears in between when
+    /// the last reinforcer came, of which 0.1 is left.
+    #[test]
+    fn what_comes_between_two_restarts_counts() {
+        let mut table = table(&json!({"type": "Alternative", "params": {
+            "first": {"type": "SecondOrder", "params": {
+                "overall": {"type": "FI", "params": {
+                    "interval": 2.0, "timing": "by_the_clock"}},
+                "unit": {"type": "Mixed", "params": {
+                    "components": [
+                        {"type": "RR", "params": {"probability": 0.4, "seed": 525}},
+                        {"type": "EXT", "params": {}}],
+                    "seed": 92, "order": "random", "reinforcer_duration": 0.4}}}},
+            "second": {"type": "CRF", "params": {}}}}))
+        .unwrap();
+        let times = [
+            1.1, 2.18, 3.31, 3.92, 4.42, 5.62, 6.17, 6.27, 6.57, 6.87, 7.81, 8.31,
+        ];
+        let first: Vec<f64> = times
+            .into_iter()
+            .filter(|&now| {
+                let response = ResponseEvent::on("main", now);
+                let out = table.step(now, Some(&response)).unwrap();
+                out.meta["alternative_winner"] == MetaValue::Str("first".to_string())
+            })
+            .collect();
+        assert_eq!(first, [6.17, 8.31]);
     }
 }

@@ -1276,6 +1276,10 @@ impl Rule for Alternation {
         self.finish_delay
     }
 
+    fn keeps_reinforcer(&self) -> bool {
+        self.presentation.is_some()
+    }
+
     /// Each restart begins the order anew.
     fn counts_restarts(&self) -> bool {
         true
