@@ -162,6 +162,10 @@ impl Schedule for Timeout {
     fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
         self.inner.last_reinforcer(now, since);
     }
+
+    fn leave(&mut self, now: f64) {
+        self.inner.leave(now);
+    }
 }
 
 #[cfg(test)]

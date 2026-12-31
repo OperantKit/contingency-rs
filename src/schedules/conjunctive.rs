@@ -184,6 +184,11 @@ impl Schedule for Conjunctive {
         self.first.component.last_reinforcer(now, since);
         self.second.component.last_reinforcer(now, since);
     }
+
+    fn leave(&mut self, now: f64) {
+        self.first.component.leave(now);
+        self.second.component.leave(now);
+    }
 }
 
 #[cfg(test)]

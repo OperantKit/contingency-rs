@@ -182,6 +182,16 @@ impl Schedule for Alternative {
         self.first.last_reinforcer(now, since);
         self.second.last_reinforcer(now, since);
     }
+
+    fn leave(&mut self, now: f64) {
+        self.first.leave(now);
+        self.second.leave(now);
+    }
+
+    fn start_over(&mut self) {
+        self.first.start_over();
+        self.second.start_over();
+    }
 }
 
 #[cfg(test)]

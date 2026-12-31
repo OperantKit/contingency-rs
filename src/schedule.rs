@@ -101,6 +101,26 @@ pub trait Schedule: Send {
     /// pass the call on. Unlike [`Schedule::activate`] it starts no clock.
     fn last_reinforcer(&mut self, _now: f64, _since: Option<f64>) {}
 
+    /// Tell the schedule that its clock stops at `now`, because another
+    /// component comes into force.
+    ///
+    /// The last step may have been earlier, and [`Schedule::restart`] can
+    /// come before the next [`Schedule::activate`], at a time on another
+    /// clock. A schedule timed by the clock needs to know how far its
+    /// interval had come. The default does nothing; the compounds and
+    /// wrappers pass the call on.
+    fn leave(&mut self, _now: f64) {}
+
+    /// Forget where the interval in progress stands on the clock: the delay
+    /// of reinforcement that it timed was cancelled, and the next one lasts
+    /// a whole interval from the next [`Schedule::activate`] or step.
+    ///
+    /// Only a schedule timed by the clock keeps its place over
+    /// [`Schedule::restart`], so the default does nothing. The compounds
+    /// that can be a delay ([`Schedule::needs_no_response`]) pass the call
+    /// on.
+    fn start_over(&mut self) {}
+
     /// Report whether a response `event` at `now` would reinforce,
     /// without changing this schedule's state.
     ///
@@ -214,6 +234,14 @@ impl<T: Schedule + ?Sized> Schedule for Box<T> {
 
     fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
         (**self).last_reinforcer(now, since)
+    }
+
+    fn leave(&mut self, now: f64) {
+        (**self).leave(now)
+    }
+
+    fn start_over(&mut self) {
+        (**self).start_over()
     }
 
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {

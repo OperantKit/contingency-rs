@@ -168,6 +168,15 @@ impl Schedule for Overlay {
         self.base.last_reinforcer(now, since);
         self.punisher.last_reinforcer(now, since);
     }
+
+    fn leave(&mut self, now: f64) {
+        self.base.leave(now);
+        self.punisher.leave(now);
+    }
+
+    fn start_over(&mut self) {
+        self.base.start_over();
+    }
 }
 
 #[cfg(test)]

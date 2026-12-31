@@ -96,6 +96,10 @@ impl Schedule for SecondOrder {
 
         if overall_outcome.reinforced {
             self.last_reinforcer = Some(now);
+            if !unit_outcome.reinforced {
+                // Time brought it, in the middle of a unit.
+                self.unit.last_reinforcer(now, Some(0.0));
+            }
             let mut meta = overall_outcome.meta;
             meta.insert("second_order".to_string(), MetaValue::Bool(true));
             return Ok(Outcome {
@@ -151,6 +155,11 @@ impl Schedule for SecondOrder {
         self.last_reinforcer = since.map(|since| now - since);
         self.overall.last_reinforcer(now, since);
         self.unit.last_reinforcer(now, since);
+    }
+
+    fn leave(&mut self, now: f64) {
+        self.overall.leave(now);
+        self.unit.leave(now);
     }
 }
 

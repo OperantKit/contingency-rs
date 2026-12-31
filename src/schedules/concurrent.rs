@@ -205,6 +205,9 @@ pub struct Concurrent {
     pending: IndexMap<String, VecDeque<Reinforcer>>,
     /// Reinforced tick-side outcomes not delivered yet, oldest first.
     deferred: VecDeque<Outcome>,
+    /// When each component delivered its last reinforcer, less the time
+    /// that an enclosing schedule has left out since.
+    delivered: IndexMap<String, f64>,
 }
 
 impl core::fmt::Debug for Concurrent {
@@ -360,6 +363,7 @@ impl Concurrent {
             last_now: None,
             pending: IndexMap::default(),
             deferred: VecDeque::new(),
+            delivered: IndexMap::default(),
         })
     }
 
@@ -593,6 +597,37 @@ impl Concurrent {
         self.last_now = None;
         self.pending.clear();
         self.deferred.clear();
+        self.delivered.clear();
+    }
+
+    /// How long before `now` the last reinforcer of the component at `key`
+    /// came, given that the last one of all came `since` before `now`. A
+    /// reinforcer of one component is none of the others; one that came
+    /// from outside this schedule stops them all.
+    fn since_own(&self, own: bool, key: &str, now: f64, since: Option<f64>) -> Option<f64> {
+        if own {
+            self.delivered.get(key).map(|t| now - t)
+        } else {
+            since
+        }
+    }
+
+    /// Whether the last reinforcer, `since` before `now`, is one that this
+    /// schedule delivered. The time left out since then is taken off the
+    /// times of all of them.
+    fn is_own(&mut self, now: f64, since: Option<f64>) -> bool {
+        let last = self.delivered.values().copied().reduce(f64::max);
+        let (Some(last), Some(since)) = (last, since) else {
+            return false;
+        };
+        let left_out = last - (now - since);
+        if left_out < -TIME_TOL {
+            return false;
+        }
+        for t in self.delivered.values_mut() {
+            *t -= left_out.max(0.0);
+        }
+        true
     }
 
     /// Is reinforcement on `operandum` currently COD-gated?
@@ -619,8 +654,8 @@ fn produced_on(outcome: Outcome, operandum: &str) -> Outcome {
     outcome.with_meta("operandum", MetaValue::Str(operandum.to_string()))
 }
 
-impl Schedule for Concurrent {
-    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
+impl Concurrent {
+    fn step_components(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
         if let Some(event) = event {
@@ -797,6 +832,19 @@ impl Schedule for Concurrent {
         }
         Ok(self.deferred.pop_front().unwrap_or(outcome))
     }
+}
+
+impl Schedule for Concurrent {
+    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
+        let outcome = self.step_components(now, event)?;
+        let punisher_alone = outcome.meta.get("base_fired") == Some(&MetaValue::Bool(false));
+        if let Some(MetaValue::Str(key)) = outcome.meta.get("operandum") {
+            if outcome.reinforced && !punisher_alone {
+                self.delivered.insert(key.clone(), now);
+            }
+        }
+        Ok(outcome)
+    }
 
     fn reset(&mut self) {
         for (_, component) in self.components.iter_mut() {
@@ -831,8 +879,10 @@ impl Schedule for Concurrent {
     }
 
     fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        for s in self.components.values_mut() {
-            s.activate(now, since_reinforcer);
+        let own = self.is_own(now, since_reinforcer);
+        for key in self.keys().map(String::from).collect::<Vec<_>>() {
+            let since = self.since_own(own, &key, now, since_reinforcer);
+            self.components[&key].activate(now, since);
         }
         for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
             s.activate(now, since_reinforcer);
@@ -872,8 +922,10 @@ impl Schedule for Concurrent {
     }
 
     fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
-        for s in self.components.values_mut() {
-            s.last_reinforcer(now, since);
+        let own = self.is_own(now, since);
+        for key in self.keys().map(String::from).collect::<Vec<_>>() {
+            let since = self.since_own(own, &key, now, since);
+            self.components[&key].last_reinforcer(now, since);
         }
         for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
             s.last_reinforcer(now, since);
@@ -882,6 +934,26 @@ impl Schedule for Concurrent {
             for s in cp.schedules_mut() {
                 s.last_reinforcer(now, since);
             }
+        }
+    }
+
+    fn leave(&mut self, now: f64) {
+        for s in self.components.values_mut() {
+            s.leave(now);
+        }
+        for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
+            s.leave(now);
+        }
+        if let Some(cp) = self.punish_changeover.as_mut() {
+            for s in cp.schedules_mut() {
+                s.leave(now);
+            }
+        }
+    }
+
+    fn start_over(&mut self) {
+        for s in self.components.values_mut() {
+            s.start_over();
         }
     }
 }

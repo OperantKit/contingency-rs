@@ -726,7 +726,10 @@ fn build_vi(p: &Params<'_>) -> Result<VI> {
 /// RI has no setting for the origin of its intervals: a spec that asks for
 /// one is an error, not ignored.
 fn build_ri(p: &Params<'_>) -> Result<RI> {
-    if time_origin(p)? != (Timing::default(), 0.0) {
+    if ["timing", "reinforcer_duration"]
+        .iter()
+        .any(|key| p.get(key).is_some())
+    {
         return Err(config(
             "RI: \"timing\" and \"reinforcer_duration\" are not supported".to_string(),
         ));

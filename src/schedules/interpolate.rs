@@ -165,19 +165,27 @@ impl Schedule for Interpolate {
         self.last_now = None;
     }
 
-    /// Passed on to the component in force at `now`. The probe windows
-    /// still count from the first step.
+    /// The component in force at `now` comes into force; the other only
+    /// hears of the reinforcer. The probe windows still count from the
+    /// first step.
     fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
         if self.in_probe_window(self.anchor.unwrap_or(now), now) {
             self.probe.activate(now, since_reinforcer);
+            self.base.last_reinforcer(now, since_reinforcer);
         } else {
             self.base.activate(now, since_reinforcer);
+            self.probe.last_reinforcer(now, since_reinforcer);
         }
     }
 
     fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
         self.base.last_reinforcer(now, since);
         self.probe.last_reinforcer(now, since);
+    }
+
+    fn leave(&mut self, now: f64) {
+        self.base.leave(now);
+        self.probe.leave(now);
     }
 }
 

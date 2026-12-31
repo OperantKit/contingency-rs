@@ -65,6 +65,8 @@ fn step(now, event):
 reinforcer. By the clock, the reinforcers fall at the cumulative sums of
 the intervals, and one interval is used up for each due time that a step
 passes over.
+A step that more than 100,000 intervals of the mean length would pass
+over, such as one at infinity, is a `State` error.
 
 ## Determinism
 

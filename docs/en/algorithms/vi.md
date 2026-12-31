@@ -79,6 +79,8 @@ reinforcer. By the clock, intervals of the series that end while an
 earlier opportunity waits for a response are used up. The clock starts at
 0, so `now` has to be session time: with a `now` of 1e9, every interval up
 to it would be drawn on the first response.
+A step that more than 100,000 intervals of the mean length would pass
+over, such as one at infinity, is a `State` error.
 
 ## LimitedHold hook
 

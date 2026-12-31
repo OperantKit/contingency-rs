@@ -266,6 +266,10 @@ impl Schedule for Mixed {
     fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
         self.alternation.last_reinforcer(now, since);
     }
+
+    fn leave(&mut self, now: f64) {
+        self.alternation.leave(now);
+    }
 }
 
 #[cfg(test)]

@@ -991,6 +991,16 @@ impl Schedule for MatchingToSample {
             schedule.last_reinforcer(now, since);
         }
     }
+
+    fn leave(&mut self, now: f64) {
+        // The schedules of the correct outcomes leave the timeouts out.
+        for schedule in [&mut self.consequence].into_iter().flatten() {
+            schedule.leave(now - self.stopped);
+        }
+        for schedule in [&mut self.incorrect].into_iter().flatten() {
+            schedule.leave(now);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1447,6 +1457,25 @@ impl Schedule for GoNoGo {
             .flatten()
         {
             schedule.last_reinforcer(now, since);
+        }
+    }
+
+    fn leave(&mut self, now: f64) {
+        // The schedules of the correct outcomes leave the timeouts out.
+        for schedule in [
+            &mut self.correct_go_schedule,
+            &mut self.correct_nogo_schedule,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            schedule.leave(now - self.stopped);
+        }
+        for schedule in [&mut self.false_alarm, &mut self.miss]
+            .into_iter()
+            .flatten()
+        {
+            schedule.leave(now);
         }
     }
 }

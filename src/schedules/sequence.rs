@@ -202,6 +202,7 @@ impl ComponentClocks {
         now: f64,
     ) {
         self.stopped[leaving] = now - self.offsets[leaving];
+        components[leaving].leave(self.stopped[leaving]);
         self.offsets[entering] = now - self.stopped[entering];
         if entering != leaving {
             // A change that takes effect late can lie before the reinforcer.
@@ -222,6 +223,7 @@ impl ComponentClocks {
     /// when it is entered.
     fn abandon(&mut self, index: usize, component: &mut dyn Schedule) {
         component.restart(0.0, false);
+        component.start_over();
         self.stopped[index] = 0.0;
         self.unused[index] = true;
     }
@@ -230,6 +232,14 @@ impl ComponentClocks {
     /// longer ago.
     fn leave_out(&mut self, time: f64) {
         self.last_reinforcer = self.last_reinforcer.map(|t| t - time);
+    }
+
+    /// Tell the active component (at `index`) how long ago the last
+    /// reinforcer is by now, if there was one.
+    fn went_on(&self, index: usize, component: &mut dyn Schedule, now: f64) {
+        if let Some(t) = self.last_reinforcer {
+            component.last_reinforcer(now - self.offsets[index], Some((now - t).max(0.0)));
+        }
     }
 
     /// The compound delivers a reinforcer at `now`.
@@ -262,6 +272,12 @@ impl ComponentClocks {
     ) {
         self.last_reinforcer = since.map(|since| now - since);
         component.last_reinforcer(now - self.offsets[index], since);
+    }
+
+    /// The compound leaves force at `now`, and its active component (at
+    /// `index`) with it.
+    pub(crate) fn leave(&self, index: usize, component: &mut dyn Schedule, now: f64) {
+        component.leave(now - self.offsets[index]);
     }
 
     pub(crate) fn reset(&mut self) {
@@ -670,6 +686,8 @@ struct Presentation {
     blackout: f64,
     /// Blackouts that have begun.
     blackouts: u64,
+    /// The component that delivered last, and when on this clock.
+    last: Option<(usize, f64)>,
     /// The last blackout: when it began, and the component before it.
     dark: Option<(f64, usize)>,
     /// When the reinforcer presented last, or the blackout after it, is
@@ -686,6 +704,7 @@ impl Presentation {
             other: 0.0,
             blackout: 0.0,
             blackouts: 0,
+            last: None,
             dark: None,
             until: f64::NEG_INFINITY,
         }
@@ -717,9 +736,20 @@ impl Presentation {
 
     /// The component at `index` delivers a reinforcer at `now`.
     fn deliver(&mut self, index: usize, now: f64) {
+        self.last = Some((index, self.clock(now)));
         self.delivered[index] += 1;
         self.until = now + self.durations[index];
         self.dark = None;
+    }
+
+    /// How long the reinforcer of the time `at` on this clock is presented.
+    /// It is that of the component that delivered it, which need not be in
+    /// force any more, or of the one at `active` if it came from outside.
+    fn duration_of(&self, at: f64, active: usize) -> f64 {
+        let own = self
+            .last
+            .filter(|(_, delivered)| at <= delivered + TIME_TOL);
+        self.durations[own.map_or(active, |(index, _)| index)]
     }
 
     /// A blackout follows the component at `index`, which ends at `clock`
@@ -981,6 +1011,12 @@ impl Alternation {
                     let index = self.active_index;
                     self.presentation_mut().darken(index, now);
                     self.clocks.leave_out(blackout);
+                    if next == index {
+                        // It stays in force, and the reinforcer went on in
+                        // the blackout.
+                        self.clocks
+                            .went_on(index, self.components[index].as_mut(), now);
+                    }
                 }
                 self.enter(next, now);
             }
@@ -1213,7 +1249,9 @@ impl Alternation {
         let index = self.active_index;
         let mut since = since;
         if let Some(p) = self.presentation.as_mut() {
-            let rest = since.map_or(0.0, |since| (p.durations[index] - since).max(0.0));
+            let rest = since.map_or(0.0, |since| {
+                (p.duration_of(p.clock(now) - since, index) - since).max(0.0)
+            });
             // A blackout that was interrupted goes on.
             let (_, dark) = p.left(now);
             p.hold(now, rest, dark);
@@ -1227,6 +1265,14 @@ impl Alternation {
         let index = self.active_index;
         self.clocks
             .last_reinforcer(index, self.components[index].as_mut(), clock, since);
+    }
+
+    /// This schedule leaves force at `now`.
+    pub(crate) fn leave(&mut self, now: f64) {
+        self.catch_up(now);
+        let (index, clock) = (self.active_index, self.clock(now));
+        self.clocks
+            .leave(index, self.components[index].as_mut(), clock);
     }
 
     pub(crate) fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
@@ -1272,6 +1318,10 @@ impl Schedule for Multiple {
 
     fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
         self.alternation.last_reinforcer(now, since);
+    }
+
+    fn leave(&mut self, now: f64) {
+        self.alternation.leave(now);
     }
 }
 
@@ -1499,6 +1549,18 @@ impl Schedule for Chained {
         self.clocks
             .last_reinforcer(index, self.components[index].as_mut(), now, since);
     }
+
+    fn leave(&mut self, now: f64) {
+        let index = self.active_index;
+        self.clocks
+            .leave(index, self.components[index].as_mut(), now);
+    }
+
+    fn start_over(&mut self) {
+        for link in &mut self.components {
+            link.start_over();
+        }
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1710,6 +1772,18 @@ impl Schedule for Tandem {
         let index = self.active_index;
         self.clocks
             .last_reinforcer(index, self.components[index].as_mut(), now, since);
+    }
+
+    fn leave(&mut self, now: f64) {
+        let index = self.active_index;
+        self.clocks
+            .leave(index, self.components[index].as_mut(), now);
+    }
+
+    fn start_over(&mut self) {
+        for link in &mut self.components {
+            link.start_over();
+        }
     }
 }
 
