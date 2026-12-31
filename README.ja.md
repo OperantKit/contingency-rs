@@ -113,6 +113,7 @@ cargo test
 - [Schedule Protocol](docs/ja/protocol.md)
 - [contingency-py との対応](docs/ja/correspondence.md)
 - [HIL とシリアル接続の機器](docs/ja/hil.md)
+- [装置との通信形式](docs/ja/apparatus-wire.md)
 - [AI のコーディングエージェント向けの案内](AGENTS.md)
 
 MIT ライセンス。[LICENSE](LICENSE)

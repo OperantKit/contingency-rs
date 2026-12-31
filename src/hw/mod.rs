@@ -14,13 +14,13 @@
 //! * [`serial_backend::SerialApparatus`] (feature `serial`) — line-oriented
 //!   serial transport backed by the `serialport` crate.
 //!
-//! # HIL bridge
+//! # Apparatus in another process
 //!
-//! There is intentionally no `HilBridgeApparatus` library type. The
-//! HIL bridge is implemented by the `contingency-hil` binary
-//! (see `src/bin/hil.rs`); consumers drive it via the JSONL TCP
-//! protocol documented there. The Python-side `HilBridgeApparatus`
-//! corresponds to the *client* of that binary.
+//! [`wire`] has the messages between a host that runs the session and an
+//! apparatus in another process. The host runs the schedule. The
+//! `contingency-hil` binary (`src/bin/hil.rs`) is such an apparatus, made
+//! of a [`VirtualApparatus`]; the Python `HilBridgeApparatus` is a host.
+//! There is no [`Apparatus`] backend here that talks to one.
 //!
 //! # Error semantics
 //!
@@ -33,6 +33,7 @@
 
 pub mod protocols;
 pub mod virtual_apparatus;
+pub mod wire;
 
 #[cfg(feature = "serial")]
 pub mod serial_backend;

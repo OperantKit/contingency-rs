@@ -4,6 +4,7 @@
 
 ### Added
 
+- `hw::wire`: the messages between a host that runs the schedule and an apparatus in another process, as `HostMessage` and `ApparatusMessage`. `docs/en/apparatus-wire.md` specifies the format.
 - `Schedule::advance`, `Schedule::step` without an outcome when nothing happened. A compound answers it in a time that does not depend on how deep it is nested.
 - `Schedule::wake` and `Schedule::missed`, with which a schedule says until when its steps change nothing. A compound leaves these steps out. Both have defaults that are right for every schedule.
 - `spec::from_spec_str`, `spec::from_spec` for JSON text.
@@ -39,6 +40,7 @@
 
 ### Changed
 
+- **Breaking:** `contingency-hil` is a virtual apparatus and runs no schedule. It used to take responses and answer with reinforcers; now it reports responses (from `--responses`), takes reinforcers and stimuli, and speaks the format of `docs/en/apparatus-wire.md`. `--schedule` and `--schedule-file` are gone and are rejected as unknown options. It talks over standard input and output unless `--port` is given; the default port 7788 is gone. To run a schedule, use `spec::from_spec` or a binding in the host.
 - A compound takes the rows of the schedules inside it into one table and enters only those in which a step can do something. Outcomes are the same, but a schedule of your own inside a compound may be told that it is left once instead of twice at one moment.
 - Values that used up the memory, overflowed or did not return are errors. `n_intervals` of `VR`, `VI` and `VT` and `window` of `Percentile` are at most 10,000; `mean * n_intervals` of `VR` is at most 2^53; the intervals of `VI` and `VT` have to add up to a finite number. Any other value is a `Config` error. A step that ends more than 1,000,000 cycles of `DeltaP`, components of `Multiple` or `Mixed` with `component_duration`, or trials of `GoNoGo` is a `State` error and leaves that schedule as it was; a compound around it may have taken the time of the step already.
 - The `dsl` feature uses the contingency-dsl-rs that has `@components` and the full names of the standard annotations: `@procedure.components(duration=60-s)` is `@components(duration=60-s)`. `import` lines are read, and a schedule of an imported module is a `Config` error. `dsl::check_annotations` knows the full names and `@context`.

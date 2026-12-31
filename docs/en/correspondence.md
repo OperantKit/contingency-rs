@@ -70,7 +70,7 @@ chronological; full provenance lives in `git log`.
 | `src/contingency/hw/protocols.py` | `src/hw/protocols.rs` | `Apparatus` trait + `ApparatusInfo` / `ApparatusStatus`. |
 | `src/contingency/hw/virtual.py` | `src/hw/virtual_apparatus.rs` | `VirtualApparatus` (deterministic in-memory backend). |
 | `src/contingency/hw/serial_backend.py` | `src/hw/serial_backend.rs` | `SerialApparatus<L>` behind `feature = "serial"`. |
-| `src/contingency/hw/hil_bridge.py` | `src/bin/hil.rs` (`contingency-hil` binary) | Python side is the *host* (runs the schedule); Rust side is the *apparatus* (responds to events). Complementary — together they complete the HIL loop. |
+| `src/contingency/hw/hil_bridge.py` | `src/bin/hil.rs` (`contingency-hil` binary) | Python side is the *host* (runs the schedule); Rust side is an *apparatus* (reports responses, presents reinforcers) without a schedule. See §6. |
 | *(no Python counterpart)* | `src/constants.rs` | `TIME_TOL = 1e-9` as a module constant. |
 | *(no Python counterpart)* | `src/helpers/checks.rs` | Shared monotonic-time / event-time guards for every schedule's `step`. |
 | *(no Python counterpart)* | `src/python.rs` | PyO3 bindings. |
@@ -323,24 +323,29 @@ Escape) that are covered by `schedules::trial_based::tests` and
 | `VirtualApparatus` | `hw/virtual.py` | `hw::VirtualApparatus` (`hw/virtual_apparatus.rs`) |
 | `SerialApparatus` | `hw/serial_backend.py` | `hw::serial_backend::SerialApparatus` (`feature = "serial"`) |
 | `HilBridgeApparatus` (host side) | `hw/hil_bridge.py` | — |
-| HIL bridge (apparatus side) | — | `src/bin/hil.rs` (`contingency-hil` binary) |
+| HIL messages | — | `hw::wire` (`hw/wire.rs`) |
+| HIL virtual apparatus (apparatus side) | — | `src/bin/hil.rs` (`contingency-hil` binary) |
 
 HAL parity: Python exposes 4 backends (virtual, serial, HIL host, +
 protocol surface). Rust exposes 3 (virtual, serial, HIL apparatus).
-The HIL host/apparatus split is **deliberate** — the Python package
-runs the schedule and consumes an apparatus; the Rust side runs the
-schedule and *acts as* the apparatus. Together they complete the HIL
-loop.
+In HIL the host runs the schedule and the apparatus does not: the
+Python package has the host side, and `contingency-hil` is a virtual
+apparatus. The messages between the two are specified in
+[Apparatus wire format](apparatus-wire.md) and implemented in
+`hw::wire`. `HilBridgeApparatus` does not send `start` and ends with
+`disconnect` instead of `stop`, so `contingency-hil` reports no
+responses to it.
 
 Rust-side HAL test coverage:
 
 - `tests/hw_virtual_tests.rs` — 16 tests
 - `tests/hw_serial_tests.rs` — 12 tests
-- `tests/hil_integration.rs` — 7 tests (spawns `contingency-hil` binary, drives it over TCP/JSONL; starts a session for every `spec::SPEC_TYPES` entry and checks VI, VR, and Concurrent reinforcement over the wire)
+- `tests/hil_integration.rs` — 8 tests (the test is the host: runs FR 3 against the `contingency-hil` binary over standard input and output and over TCP)
+- `tests/apparatus_wire.rs` — 4 tests (every example of the wire format document is read and written back)
 
 Gap G3 (Python `HilBridgeApparatus` host-side helper missing in Rust)
 is `BY_DESIGN`: Rust consumers hosting a HIL loop run the `Apparatus`
-trait + a client stub on the wire protocol; no need to duplicate the
+trait + a client stub on `hw::wire`; no need to duplicate the
 Python helper class.
 
 ## 7. Bindings status

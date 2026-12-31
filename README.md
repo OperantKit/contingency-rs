@@ -113,6 +113,7 @@ cargo test
 - [Schedule Protocol](docs/en/protocol.md)
 - [Correspondence with contingency-py](docs/en/correspondence.md)
 - [HIL and serial devices](docs/en/hil.md)
+- [Apparatus wire format](docs/en/apparatus-wire.md)
 - [Notes for AI coding agents](AGENTS.md)
 
 MIT License. [LICENSE](LICENSE)

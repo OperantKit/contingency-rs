@@ -70,7 +70,7 @@ Rust ランタイムは、`ScheduleBuilder` か schedule spec で組んだ
 | `src/contingency/hw/protocols.py` | `src/hw/protocols.rs` | `Apparatus` トレイト + `ApparatusInfo` / `ApparatusStatus`。 |
 | `src/contingency/hw/virtual.py` | `src/hw/virtual_apparatus.rs` | `VirtualApparatus` (決定的なインメモリ backend)。 |
 | `src/contingency/hw/serial_backend.py` | `src/hw/serial_backend.rs` | `SerialApparatus<L>`、`feature = "serial"` 配下。 |
-| `src/contingency/hw/hil_bridge.py` | `src/bin/hil.rs` (`contingency-hil` バイナリ) | Python 側はホスト (スケジュールを動かす)、Rust 側はアパレイタス (イベントに応答する)。相補的に HIL ループを完成させる。 |
+| `src/contingency/hw/hil_bridge.py` | `src/bin/hil.rs` (`contingency-hil` バイナリ) | Python 側はホスト (スケジュールを動かす)、Rust 側はアパレイタス (反応を知らせ、強化子を提示する) で、スケジュールは持たない。§6 参照。 |
 | *(Python 対応なし)* | `src/constants.rs` | `TIME_TOL = 1e-9` をモジュール定数として保持。 |
 | *(Python 対応なし)* | `src/helpers/checks.rs` | 各スケジュールの `step` 共通の monotonic-time / event-time ガード。 |
 | *(Python 対応なし)* | `src/python.rs` | PyO3 バインディング。 |
@@ -321,23 +321,28 @@ shock 振幅の符号反転、Escape の連続 tick 発行) を持ち、
 | `VirtualApparatus` | `hw/virtual.py` | `hw::VirtualApparatus` (`hw/virtual_apparatus.rs`) |
 | `SerialApparatus` | `hw/serial_backend.py` | `hw::serial_backend::SerialApparatus` (`feature = "serial"`) |
 | `HilBridgeApparatus` (ホスト側) | `hw/hil_bridge.py` | — |
-| HIL ブリッジ (アパレイタス側) | — | `src/bin/hil.rs` (`contingency-hil` バイナリ) |
+| HIL のメッセージ | — | `hw::wire` (`hw/wire.rs`) |
+| HIL の仮想アパレイタス (アパレイタス側) | — | `src/bin/hil.rs` (`contingency-hil` バイナリ) |
 
 HAL 同等性：Python は backend を 4 つ公開 (virtual / serial / HIL host /
 プロトコル surface)。Rust は 3 つ (virtual / serial / HIL apparatus)。
-HIL のホスト/アパレイタス分離は**意図的**で、Python パッケージは
-スケジュールを動かしてアパレイタスを消費し、Rust 側はスケジュールを
-動かしつつアパレイタスとして振る舞う。両者で HIL ループを完成させる。
+HIL でスケジュールを動かすのはホストで、アパレイタスは動かさない。
+Python パッケージがホスト側を持ち、`contingency-hil` は仮想の
+アパレイタスである。両者のあいだのメッセージは
+[装置との通信形式](apparatus-wire.md) が定め、`hw::wire` が実装する。
+`HilBridgeApparatus` は `start` を送らず、`stop` の代わりに
+`disconnect` で終わるので、`contingency-hil` は反応を知らせない。
 
 Rust 側 HAL テストカバレッジ：
 
 - `tests/hw_virtual_tests.rs` — 16 テスト
 - `tests/hw_serial_tests.rs` — 12 テスト
-- `tests/hil_integration.rs` — 7 テスト (`contingency-hil` バイナリを起動し、TCP/JSONL で駆動。`spec::SPEC_TYPES` の全種でセッションを開き、VI・VR・並立の強化を通信越しに確かめる)
+- `tests/hil_integration.rs` — 8 テスト (テストがホストになり、標準入出力と TCP で `contingency-hil` バイナリを相手に FR 3 を動かす)
+- `tests/apparatus_wire.rs` — 4 テスト (通信形式の文書の例を全部読み、同じ行に書き戻す)
 
 Gap G3 (Python `HilBridgeApparatus` のホスト側ヘルパが Rust 不在) は
 `BY_DESIGN`。Rust で HIL ループのホスト役を担う場合は `Apparatus`
-トレイト + ワイヤプロトコル上のクライアントスタブで足り、Python の
+トレイト + `hw::wire` 上のクライアントスタブで足り、Python の
 ヘルパクラスを複製する必要はない。
 
 ## 7. バインディング状況

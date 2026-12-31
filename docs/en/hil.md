@@ -8,10 +8,19 @@
 
 ## `contingency-hil`
 
-A TCP server for a test rig. It takes responses as newline-delimited JSON, runs a schedule, and sends reinforcers back. The schedule is given as a JSON spec and built by `spec::from_spec`, so every schedule of [Schedules](schedules.md) can run on it. For the options, run `contingency-hil --help`.
+A virtual apparatus in its own process. It stands for the apparatus when you try out a host without hardware. The host runs the schedule and sends the reinforcers; `contingency-hil` reports responses and says when a reinforcer is over. The messages are those of the [apparatus wire format](apparatus-wire.md).
 
-- It drops `stimulus` messages, and it ignores `reinforcer` messages sent by the host.
-- It advances the schedule only when a `response` message arrives. Nothing on the wire tells it that time has passed, so a reinforcer that a time-based schedule (FT, VT, RT, and similar) would deliver between responses is not sent.
+Responses come from a file of `response` messages, whose `time` is in seconds from `start`:
+
+```sh
+printf '%s\n' '{"type":"response","time":0.5,"operandum":"left"}' '{"type":"response","time":1.2,"operandum":"left"}' > responses.jsonl
+contingency-hil --operandum left --responses responses.jsonl
+```
+
+- It talks over standard input and output. With `--port` it listens on TCP instead. It serves one session and exits.
+- `--operandum`, `--channel` and `--stimulus` name what the apparatus has. A message that uses another name is answered with `error`.
+- A reinforcer without `duration` is over at once.
+- It takes no schedule. To run one, build it with `spec::from_spec` or a [binding](bindings.md) in the host.
 
 ## `contingency-hil-serial`
 

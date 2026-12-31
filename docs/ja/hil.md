@@ -8,10 +8,19 @@
 
 ## `contingency-hil`
 
-試験装置のための TCP サーバです。改行区切りの JSON で反応を受け取り、スケジュールを動かして、強化子を送り返します。スケジュールは JSON の spec で渡し、`spec::from_spec` で組み立てるので、[スケジュール](schedules.md) にあるものはどれも動かせます。オプションは `contingency-hil --help` で見られます。
+別のプロセスで動く仮想の装置です。機器なしでホストを試すときに、装置の代わりになります。スケジュールを動かして強化子を送るのはホストで、`contingency-hil` は反応を知らせ、強化子が終わったことを返します。メッセージは [装置との通信形式](apparatus-wire.md) のものです。
 
-- `stimulus` メッセージを捨て、ホストから送られた `reinforcer` メッセージも無視します。
-- スケジュールを進めるのは `response` メッセージが届いたときだけです。時間が経ったことを伝えるメッセージが無いので、時間で強化するスケジュール (FT・VT・RT など) が反応と反応のあいだに出すはずの強化子は送られません。
+反応は、`response` メッセージを並べたファイルで渡します。`time` は `start` からの秒です。
+
+```sh
+printf '%s\n' '{"type":"response","time":0.5,"operandum":"left"}' '{"type":"response","time":1.2,"operandum":"left"}' > responses.jsonl
+contingency-hil --operandum left --responses responses.jsonl
+```
+
+- 標準入力と標準出力で話します。`--port` を付けると、代わりに TCP で待ちます。1 セッションを終えると終了します。
+- `--operandum`・`--channel`・`--stimulus` で、装置にある物の名前を決めます。ほかの名前を使ったメッセージには `error` を返します。
+- `duration` の無い強化子は、すぐに終わります。
+- スケジュールは受け取りません。動かすときは、ホストの側で `spec::from_spec` か [バインディング](bindings.md) から組み立てます。
 
 ## `contingency-hil-serial`
 
