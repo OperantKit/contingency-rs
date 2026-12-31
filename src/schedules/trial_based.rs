@@ -975,6 +975,22 @@ impl Schedule for MatchingToSample {
             i.reset();
         }
     }
+
+    /// The outcome schedules keep their clocks; those with a reinforcer
+    /// duration wait only for what is left of the last reinforcer.
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.last_reinforcer(now, since_reinforcer);
+    }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        // The schedules of the correct outcomes leave the timeouts out.
+        for schedule in [&mut self.consequence].into_iter().flatten() {
+            schedule.last_reinforcer(now - self.stopped, since);
+        }
+        for schedule in [&mut self.incorrect].into_iter().flatten() {
+            schedule.last_reinforcer(now, since);
+        }
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -1406,6 +1422,31 @@ impl Schedule for GoNoGo {
         }
         if let Some(s) = self.miss.as_mut() {
             s.reset();
+        }
+    }
+
+    /// The outcome schedules keep their clocks; those with a reinforcer
+    /// duration wait only for what is left of the last reinforcer.
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.last_reinforcer(now, since_reinforcer);
+    }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        // The schedules of the correct outcomes leave the timeouts out.
+        for schedule in [
+            &mut self.correct_go_schedule,
+            &mut self.correct_nogo_schedule,
+        ]
+        .into_iter()
+        .flatten()
+        {
+            schedule.last_reinforcer(now - self.stopped, since);
+        }
+        for schedule in [&mut self.false_alarm, &mut self.miss]
+            .into_iter()
+            .flatten()
+        {
+            schedule.last_reinforcer(now, since);
         }
     }
 }

@@ -154,6 +154,10 @@ impl Schedule for ResponseCost {
     fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
         self.inner.activate(now, since_reinforcer);
     }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        self.inner.last_reinforcer(now, since);
+    }
 }
 
 #[cfg(test)]

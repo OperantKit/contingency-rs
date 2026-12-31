@@ -66,6 +66,15 @@ fn step(now, event):
 
 - Same as VR plus FT's first-step anchoring and single-fire-per-step.
 
+## Interval origin and the duration of the reinforcer
+
+`timing` and `reinforcer_duration` work as in
+[fi.md](fi.md#interval-origin-and-the-duration-of-the-reinforcer). Without
+`reinforcer_duration` the next interval is timed from the start of the
+reinforcer. By the clock, the reinforcers fall at the cumulative sums of
+the intervals, and one interval is used up for each due time that a step
+passes over.
+
 ## Determinism
 
 Same PRNG caveat as VR/VI; cross-language fixtures pin the sequence

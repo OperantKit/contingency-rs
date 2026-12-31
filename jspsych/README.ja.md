@@ -32,7 +32,7 @@
 
 | 名前 | 型 | 既定 | 説明 |
 |---|---|---|---|
-| `schedule` | object | 必須 | `{ type: "FR", n: 5 }`・`{ type: "VI", mean: 30, n: 12, seed: 1 }`・`{ type: "CRF" }`・`{ type: "EXT" }`。VI の `mean` は秒、`n` は Fleshler-Hoffman の間隔の個数（既定 12）、`seed`（省略可）は間隔の順序を固定する。次の間隔は強化された反応の時点から始まるので、強化子の提示時間を含む |
+| `schedule` | object | 必須 | `{ type: "FR", n: 5 }`・`{ type: "VI", mean: 30, n: 12, seed: 1 }`・`{ type: "CRF" }`・`{ type: "EXT" }`。VI の `mean` は秒、`n` は Fleshler-Hoffman の間隔の個数（既定 12）、`seed`（省略可）は間隔の順序を固定する。次の間隔は強化された反応の時点から始まるので、強化子の提示時間を含む (プラグインは `reinforcer_duration` をスケジュールに渡さない) |
 | `operanda` | string[] | `["main"]` | オペランダムごとにボタンを 1 つ出す。名前はエンジンに渡す |
 | `button_html` | function | `<button class="jspsych-btn">` | ボタン 1 つの HTML を返す `(operandum, index) => html` |
 | `stimulus` | HTML 文字列 | `""` | ボタンの上に出す |

@@ -177,6 +177,11 @@ impl Schedule for Alternative {
         self.first.cancel_set_up(now);
         self.second.cancel_set_up(now);
     }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        self.first.last_reinforcer(now, since);
+        self.second.last_reinforcer(now, since);
+    }
 }
 
 #[cfg(test)]

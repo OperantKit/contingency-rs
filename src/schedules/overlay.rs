@@ -163,6 +163,11 @@ impl Schedule for Overlay {
     fn cancel_set_up(&mut self, now: f64) {
         self.base.cancel_set_up(now);
     }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        self.base.last_reinforcer(now, since);
+        self.punisher.last_reinforcer(now, since);
+    }
 }
 
 #[cfg(test)]

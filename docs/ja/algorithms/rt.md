@@ -58,6 +58,13 @@ fn step(now, event):
   初期引きは構築時の RNG 状態で取得される。`reset()` 後は引きが
   正確に再現される。
 
+## 間隔の起点と強化子の提示時間
+
+`timing` と `reinforcer_duration` は [fi.md](fi.md#間隔の起点と強化子の提示時間)
+と同じ。`reinforcer_duration` を渡さないと、次の間隔は強化子の始まりから計る。
+`by_the_clock` では、間隔を足し合わせた時刻ごとに強化する。ステップが通り過ぎた
+時刻の分も、間隔を 1 つずつ使う。
+
 ## 決定性
 
 conformance fixture は連続する `requirement` 値を固定する。

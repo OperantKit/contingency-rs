@@ -333,6 +333,41 @@ fn compound_multiple_nested_periods() {
 }
 
 #[test]
+fn atomic_ft_reinforcer_duration() {
+    run_fixture("atomic/ft_reinforcer_duration.json");
+}
+
+#[test]
+fn atomic_ft_by_the_clock() {
+    run_fixture("atomic/ft_by_the_clock.json");
+}
+
+#[test]
+fn atomic_fi_reinforcer_duration() {
+    run_fixture("atomic/fi_reinforcer_duration.json");
+}
+
+#[test]
+fn atomic_fi_by_the_clock() {
+    run_fixture("atomic/fi_by_the_clock.json");
+}
+
+#[test]
+fn atomic_vi_reinforcer_duration_seeded_3() {
+    run_fixture("atomic/vi_reinforcer_duration_seeded_3.json");
+}
+
+#[test]
+fn compound_second_order_fr2_fi5_reinforcer_duration() {
+    run_fixture("compound/second_order_fr2_fi5_reinforcer_duration.json");
+}
+
+#[test]
+fn compound_multiple_reinforcer_duration_of_both() {
+    run_fixture("compound/multiple_reinforcer_duration_of_both.json");
+}
+
+#[test]
 fn compound_mixed_random_order_seeded_7() {
     run_fixture("compound/mixed_random_order_seeded_7.json");
 }

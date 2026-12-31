@@ -82,11 +82,24 @@ pub trait Schedule: Send {
     ///
     /// The default does nothing. FT, VT, RT and DRO, which otherwise
     /// start their clock on their first step, start it at `now` instead;
-    /// a clock that has started keeps the time it had accumulated. The
-    /// compounds and wrappers pass the call on to their components; the
-    /// trial-based schedules do not. A schedule that is never told, such
-    /// as one used alone, starts its clock on its first step.
+    /// a clock that has started keeps the time it had accumulated. FI, VI,
+    /// FT, VT and RT with a reinforcer duration wait only for what is left
+    /// of the compound's last reinforcer. The compounds and wrappers pass
+    /// the call on to their components; the trial-based schedules only tell
+    /// them how much of the reinforcer is left. A schedule that is never
+    /// told, such as one used alone, starts its clock on its first step.
     fn activate(&mut self, _now: f64, _since_reinforcer: Option<f64>) {}
+
+    /// Tell the schedule that the last reinforcer came `since` before
+    /// `now`, or that none did (`None`), in place of what it assumed.
+    ///
+    /// The interval and time schedules with a reinforcer duration then wait
+    /// for what is left of that reinforcer and no longer. Called by
+    /// [`crate::schedules::SecondOrder`] on its unit after
+    /// [`Schedule::restart`], when a unit completion delivers no
+    /// reinforcer. The default does nothing; the compounds and wrappers
+    /// pass the call on. Unlike [`Schedule::activate`] it starts no clock.
+    fn last_reinforcer(&mut self, _now: f64, _since: Option<f64>) {}
 
     /// Report whether a response `event` at `now` would reinforce,
     /// without changing this schedule's state.
@@ -197,6 +210,10 @@ impl<T: Schedule + ?Sized> Schedule for Box<T> {
 
     fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
         (**self).activate(now, since_reinforcer)
+    }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        (**self).last_reinforcer(now, since)
     }
 
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {

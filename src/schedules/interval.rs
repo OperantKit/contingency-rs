@@ -15,6 +15,35 @@
 //! emitted at `now` *and* past the currently armed target time. A
 //! plain time tick with `event = None` never produces reinforcement.
 //!
+//! # Interval origin
+//!
+//! `with_timing(timing, reinforcer_duration)` decides where the next
+//! interval is timed from, as for the time schedules ([`Timing`]):
+//!
+//! * [`Timing::FromReinforcer`] (the default): the timer stops while the
+//!   reinforcer is presented and the next interval begins at the end of
+//!   the reinforcer (Catania & Reynolds, 1968).
+//! * [`Timing::ByTheClock`]: each interval is timed from the end of the
+//!   preceding one, during reinforcement too (Hearst, 1958, p. 47). An opportunity that comes due while the reinforcer is
+//!   presented can be taken as soon as that reinforcer ends (the 0-s
+//!   interval of Catania & Reynolds, 1968, p. 378). Due times that pass
+//!   while an earlier opportunity waits for a response are not queued.
+//!
+//! The reinforcer duration is 0 unless it is given, and the intervals are
+//! then timed from the *start* of the reinforcer: a caller that presents
+//! a reinforcer for some time and gives neither the duration nor a `now`
+//! excluding that time shortens every interval by it. A caller whose
+//! `now` already excludes the reinforcers leaves the duration at 0.
+//! Responses during the presentation are never reinforced. RI has no such
+//! setting.
+//!
+//! In [`crate::schedules::Concurrent`], and in
+//! [`crate::schedules::Interpolate`] with a probe duration, only the
+//! reinforcers of the schedule itself stop its timer. In the compounds that start the next
+//! cycle of every component at a reinforcer ([`Schedule::restart`]) or
+//! enter one component at a time ([`Schedule::activate`]) it is the
+//! compound's reinforcer, whichever component delivered it.
+//!
 //! # LimitedHold wrapping
 //!
 //! Classical FI/VI/RI have no "missed opportunity" notion: any
@@ -43,6 +72,10 @@
 //!   reinforcement. *Journal of the Experimental Analysis of
 //!   Behavior*, 11(3 Pt 2), 327-383.
 //!   <https://doi.org/10.1901/jeab.1968.11-s327>
+//! - Hearst, E. (1958). The behavioral effects of some temporally
+//!   defined schedules of reinforcement. *Journal of the Experimental
+//!   Analysis of Behavior*, 1(1), 45-55.
+//!   <https://doi.org/10.1901/jeab.1958.1-45>
 //! - Nevin, J. A. (1974). Response strength in multiple schedules.
 //!   *Journal of the Experimental Analysis of Behavior*, 21(3),
 //!   389-408. <https://doi.org/10.1901/jeab.1974.21-389>
@@ -56,8 +89,101 @@ use crate::helpers::checks::{check_event, check_time};
 use crate::helpers::fleshler_hoffman::generate_intervals;
 use crate::helpers::py_random::PyRandom;
 use crate::schedule::{probe_on_clone, ArmableSchedule, Schedule};
+use crate::schedules::time_based::Timing;
 use crate::types::{Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
+
+// ---------------------------------------------------------------------------
+// Presentation of the reinforcer
+// ---------------------------------------------------------------------------
+
+/// The timing settings of an interval schedule and the end of the
+/// reinforcer being presented, on the schedule's own clock.
+#[derive(Debug, Clone, Copy)]
+struct Presentation {
+    timing: Timing,
+    duration: f64,
+    ends: f64,
+}
+
+impl Default for Presentation {
+    fn default() -> Self {
+        Self {
+            timing: Timing::default(),
+            duration: 0.0,
+            ends: f64::NEG_INFINITY,
+        }
+    }
+}
+
+impl Presentation {
+    fn configured(timing: Timing, duration: f64) -> Result<Self> {
+        if !duration.is_finite() || duration < 0.0 {
+            return Err(ContingencyError::Config(format!(
+                "reinforcer_duration must be finite and >= 0, got {duration}"
+            )));
+        }
+        Ok(Self {
+            timing,
+            duration,
+            ..Self::default()
+        })
+    }
+
+    fn by_the_clock(&self) -> bool {
+        self.timing == Timing::ByTheClock
+    }
+
+    /// A reinforcer is delivered at `now`. Returns the time it ends.
+    fn begin(&mut self, now: f64) -> f64 {
+        self.ends = now + self.duration;
+        self.ends
+    }
+
+    fn in_progress(&self, now: f64) -> bool {
+        self.duration > 0.0 && now + TIME_TOL < self.ends
+    }
+
+    /// When an opportunity due at `due` can first be taken: by the clock
+    /// it may come due while the reinforcer is presented.
+    fn available(&self, due: f64) -> f64 {
+        let during = due + TIME_TOL >= self.ends - self.duration;
+        if self.duration > 0.0 && self.by_the_clock() && during {
+            due.max(self.ends)
+        } else {
+            due
+        }
+    }
+
+    /// The last reinforcer came `since` before `now` (`None`: there was
+    /// none), whatever was assumed before. Returns how much later than
+    /// planned the timer goes on (0 by the clock).
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) -> f64 {
+        if self.duration == 0.0 {
+            return 0.0;
+        }
+        let rest = since.map_or(0.0, |since| (self.duration - since).max(0.0));
+        let known = (self.ends - now).max(0.0);
+        self.ends = now + rest;
+        if self.by_the_clock() {
+            0.0
+        } else {
+            rest - known
+        }
+    }
+
+    /// By the clock, how far a restart at `now` moves the times of the
+    /// schedule, whose last step was at `mark`: a compound that sets the
+    /// clocks of its components back restarts them at an earlier time.
+    /// On the same clock the intervals keep their place.
+    fn clock_shift(now: f64, mark: f64) -> f64 {
+        (now - mark).min(0.0)
+    }
+
+    fn reset(&mut self) {
+        self.ends = f64::NEG_INFINITY;
+    }
+}
 
 // ---------------------------------------------------------------------------
 // FI — Fixed Interval
@@ -66,7 +192,7 @@ use crate::Result;
 /// Fixed-Interval schedule.
 ///
 /// The first response emitted at or after `interval` time units since
-/// the last reinforcement (or since construction / the last call to
+/// the last reinforcement ([`FI::with_timing`] says from which moment; or since construction / the last call to
 /// [`Schedule::reset`]) produces a reinforcer. Responses during the
 /// interval do not reset the timer and do not produce reinforcement.
 ///
@@ -80,6 +206,11 @@ use crate::Result;
 pub struct FI {
     interval: f64,
     arm_time: f64,
+    presentation: Presentation,
+    /// By the clock: the time the intervals are counted from.
+    origin: f64,
+    /// The time of the last step or restart, on the current clock.
+    clock_mark: f64,
     last_now: Option<f64>,
 }
 
@@ -98,8 +229,41 @@ impl FI {
         Ok(Self {
             interval,
             arm_time: interval,
+            presentation: Presentation::default(),
+            origin: 0.0,
+            clock_mark: 0.0,
             last_now: None,
         })
+    }
+
+    /// Set where each interval is timed from and how long a reinforcer
+    /// is presented (see the module documentation). Without this call the
+    /// timing is `Timing::FromReinforcer` with a reinforcer duration of 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] if `reinforcer_duration` is
+    /// negative or non-finite.
+    pub fn with_timing(mut self, timing: Timing, reinforcer_duration: f64) -> Result<Self> {
+        self.presentation = Presentation::configured(timing, reinforcer_duration)?;
+        Ok(self)
+    }
+
+    /// Where each interval is timed from.
+    pub fn timing(&self) -> Timing {
+        self.presentation.timing
+    }
+
+    /// The configured reinforcer duration.
+    pub fn reinforcer_duration(&self) -> f64 {
+        self.presentation.duration
+    }
+
+    /// By the clock, the first end of an interval after `now`. Computed
+    /// from the origin, so that rounding does not accumulate.
+    fn next_on_the_clock(&self, now: f64) -> f64 {
+        let k = ((now + TIME_TOL - self.origin) / self.interval).floor() + 1.0;
+        self.origin + k * self.interval
     }
 }
 
@@ -108,14 +272,20 @@ impl Schedule for FI {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
         self.last_now = Some(now);
+        self.clock_mark = now;
 
         if event.is_none() {
             return Ok(Outcome::empty());
         }
 
-        if now + TIME_TOL >= self.arm_time {
+        if now + TIME_TOL >= self.arm_time && !self.presentation.in_progress(now) {
             let reinforcer = Reinforcer::at(now);
-            self.arm_time = now + self.interval;
+            let end = self.presentation.begin(now);
+            self.arm_time = if self.presentation.by_the_clock() {
+                self.next_on_the_clock(now)
+            } else {
+                end + self.interval
+            };
             return Ok(Outcome::reinforced(reinforcer));
         }
 
@@ -128,11 +298,24 @@ impl Schedule for FI {
 
     fn reset(&mut self) {
         self.arm_time = self.interval;
+        self.presentation.reset();
+        self.origin = 0.0;
+        self.clock_mark = 0.0;
         self.last_now = None;
     }
 
+    /// By the clock the interval in progress goes on, on the clock `now`
+    /// is on, whichever component delivered.
     fn restart(&mut self, now: f64, _reinforced: bool) {
-        self.withdraw_and_rearm(now);
+        let end = self.presentation.begin(now);
+        if self.presentation.by_the_clock() {
+            let shift = Presentation::clock_shift(now, self.clock_mark);
+            self.origin += shift;
+            self.arm_time += shift;
+        } else {
+            self.arm_time = end + self.interval;
+        }
+        self.clock_mark = now;
         self.last_now = None;
     }
 
@@ -145,15 +328,38 @@ impl Schedule for FI {
             self.withdraw_and_rearm(now);
         }
     }
+
+    /// Timed from the reinforcer, the interval waits only for what is
+    /// left of the compound's last reinforcer.
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.last_reinforcer(now, since_reinforcer);
+    }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        self.arm_time += self.presentation.last_reinforcer(now, since);
+    }
 }
 
 impl ArmableSchedule for FI {
     fn arm_time(&self) -> f64 {
-        self.arm_time
+        self.presentation.available(self.arm_time)
     }
 
+    /// By the clock the next opportunity is the one of the interval that
+    /// ended last by `now`, or the next to end if that is the one
+    /// withdrawn.
     fn withdraw_and_rearm(&mut self, now: f64) {
-        self.arm_time = now + self.interval;
+        self.arm_time = if self.presentation.by_the_clock() {
+            let withdrawn = self.arm_time();
+            let last = self.next_on_the_clock(now) - self.interval;
+            if last > withdrawn + TIME_TOL {
+                last
+            } else {
+                self.next_on_the_clock(withdrawn)
+            }
+        } else {
+            now + self.interval
+        };
     }
 }
 
@@ -177,6 +383,9 @@ pub struct VI {
     sequence: Vec<f64>,
     cursor: usize,
     arm_time: f64,
+    presentation: Presentation,
+    /// The time of the last step or restart, on the current clock.
+    clock_mark: f64,
     last_now: Option<f64>,
 }
 
@@ -211,8 +420,45 @@ impl VI {
             sequence,
             cursor: 1,
             arm_time,
+            presentation: Presentation::default(),
+            clock_mark: 0.0,
             last_now: None,
         })
+    }
+
+    /// Set where each interval is timed from and how long a reinforcer
+    /// is presented (see the module documentation). Without this call the
+    /// timing is `Timing::FromReinforcer` with a reinforcer duration of 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] if `reinforcer_duration` is
+    /// negative or non-finite.
+    pub fn with_timing(mut self, timing: Timing, reinforcer_duration: f64) -> Result<Self> {
+        self.presentation = Presentation::configured(timing, reinforcer_duration)?;
+        Ok(self)
+    }
+
+    /// Where each interval is timed from.
+    pub fn timing(&self) -> Timing {
+        self.presentation.timing
+    }
+
+    /// The configured reinforcer duration.
+    pub fn reinforcer_duration(&self) -> f64 {
+        self.presentation.duration
+    }
+
+    /// By the clock, add intervals of the series until one ends after
+    /// `after`. Stops at an interval too short to move the time.
+    fn advance_past(&mut self, after: f64) {
+        while self.arm_time <= after {
+            let next = self.arm_time + self.next_interval();
+            if next <= self.arm_time {
+                return;
+            }
+            self.arm_time = next;
+        }
     }
 
     fn generate(mean_interval: f64, n_intervals: usize, master_rng: &mut PyRandom) -> Vec<f64> {
@@ -240,15 +486,20 @@ impl Schedule for VI {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
         self.last_now = Some(now);
+        self.clock_mark = now;
 
         if event.is_none() {
             return Ok(Outcome::empty());
         }
 
-        if now + TIME_TOL >= self.arm_time {
+        if now + TIME_TOL >= self.arm_time && !self.presentation.in_progress(now) {
             let reinforcer = Reinforcer::at(now);
-            let next = self.next_interval();
-            self.arm_time = now + next;
+            let end = self.presentation.begin(now);
+            if self.presentation.by_the_clock() {
+                self.advance_past(now + TIME_TOL);
+            } else {
+                self.arm_time = end + self.next_interval();
+            }
             return Ok(Outcome::reinforced(reinforcer));
         }
 
@@ -264,15 +515,23 @@ impl Schedule for VI {
         self.sequence = Self::generate(self.mean_interval, self.n_intervals, &mut self.master_rng);
         self.cursor = 1;
         self.arm_time = self.sequence[0];
+        self.presentation.reset();
+        self.clock_mark = 0.0;
         self.last_now = None;
     }
 
+    /// By the clock the interval in progress goes on, on the clock `now`
+    /// is on, whichever component delivered.
     fn restart(&mut self, now: f64, reinforced: bool) {
-        if reinforced {
-            self.arm_time = now + self.sequence[self.cursor - 1];
+        let end = self.presentation.begin(now);
+        if self.presentation.by_the_clock() {
+            self.arm_time += Presentation::clock_shift(now, self.clock_mark);
+        } else if reinforced {
+            self.arm_time = end + self.sequence[self.cursor - 1];
         } else {
-            self.withdraw_and_rearm(now);
+            self.arm_time = end + self.next_interval();
         }
+        self.clock_mark = now;
         self.last_now = None;
     }
 
@@ -285,16 +544,32 @@ impl Schedule for VI {
             self.withdraw_and_rearm(now);
         }
     }
+
+    /// Timed from the reinforcer, the interval waits only for what is
+    /// left of the compound's last reinforcer.
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.last_reinforcer(now, since_reinforcer);
+    }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        self.arm_time += self.presentation.last_reinforcer(now, since);
+    }
 }
 
 impl ArmableSchedule for VI {
     fn arm_time(&self) -> f64 {
-        self.arm_time
+        self.presentation.available(self.arm_time)
     }
 
+    /// By the clock the next opportunity is the first to come due after
+    /// the withdrawn one.
     fn withdraw_and_rearm(&mut self, now: f64) {
-        let next = self.next_interval();
-        self.arm_time = now + next;
+        if self.presentation.by_the_clock() {
+            let withdrawn = self.arm_time();
+            self.advance_past(withdrawn);
+        } else {
+            self.arm_time = now + self.next_interval();
+        }
     }
 }
 
@@ -423,8 +698,8 @@ impl ArmableSchedule for RI {
 /// subject emits a response within that window, the inner schedule
 /// delivers its reinforcer normally. If the window closes before any
 /// response, the opportunity is *withdrawn* — the inner schedule is
-/// re-armed at `now` with a freshly sampled interval, and no
-/// reinforcer is produced.
+/// re-armed at `now` with a freshly sampled interval (by the clock, at
+/// the next due time of the clock), and no reinforcer is produced.
 ///
 /// `LimitedHold` implements only [`Schedule`], not
 /// [`ArmableSchedule`], so nesting `LimitedHold<LimitedHold<...>>`
@@ -457,9 +732,16 @@ impl<S: ArmableSchedule> LimitedHold<S> {
     }
 
     fn expire_if_needed(&mut self, now: f64) {
-        let arm_time = self.inner.arm_time();
-        if now > arm_time + self.hold + TIME_TOL {
+        // By the clock, the next opportunity may have expired as well.
+        loop {
+            let arm_time = self.inner.arm_time();
+            if now <= arm_time + self.hold + TIME_TOL {
+                return;
+            }
             self.inner.withdraw_and_rearm(now);
+            if self.inner.arm_time() <= arm_time {
+                return;
+            }
         }
     }
 }
@@ -469,6 +751,11 @@ impl<S: ArmableSchedule> Schedule for LimitedHold<S> {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
         self.last_now = Some(now);
+
+        // The inner schedule sees the time of every step as a tick, so that
+        // one timed by the clock knows where its interval is when it is
+        // restarted. FI, VI and RI ignore ticks otherwise.
+        self.inner.step(now, None)?;
 
         // On any step (tick or response) first check whether the
         // previously-armed opportunity has expired; if so, withdraw
@@ -508,6 +795,14 @@ impl<S: ArmableSchedule> Schedule for LimitedHold<S> {
         if now + TIME_TOL >= self.inner.arm_time() {
             self.inner.withdraw_and_rearm(now);
         }
+    }
+
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.inner.activate(now, since_reinforcer);
+    }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        self.inner.last_reinforcer(now, since);
     }
 }
 

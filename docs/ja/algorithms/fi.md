@@ -61,6 +61,43 @@ fn step(now, event):
 - 境界等価性: `now == arm_time` の反応は強化される (`TIME_TOL` の
   余裕を伴う包含的比較)。
 
+## 間隔の起点と強化子の提示時間
+
+`FI(interval, timing=..., reinforcer_duration=...)` で、次の間隔をどこから
+計るかを決める。`VI`・`FT`・`VT`・`RT` も同じ 2 つの引数を取る。`RI` は取らない。
+
+| `timing` | 次の間隔 |
+|---|---|
+| `from_reinforcer`（既定） | 強化子が終わった時に始まる: `arm_time = now + reinforcer_duration + interval`（Catania & Reynolds, 1968）。 |
+| `by_the_clock` | 前の間隔の終わりから計り、強化中も進む（Hearst, 1958）。強化子の提示中に来た機会は、提示が終わりしだい得られる。前の機会が反応を待っている間に終わった間隔は、溜めない。 |
+
+**提示時間を渡すか、強化子の時間を除いた `now` を渡す。**
+`reinforcer_duration` は渡さなければ 0 で、間隔は強化子の*始まり*から計る。
+餌が 4 秒でどちらもしないと、FI 10 で餌の終わりから次の強化子までは
+6 秒になり、間隔より長い強化子では 0 になる。両方はしない（同じ時間を
+2 回除くことになる）。
+
+FI 10・強化子 4 秒・1 秒ごとの反応では、強化子は 10, 24, 38, 52 に出る。
+提示中の反応は強化しない。
+
+複合スケジュールの中では:
+
+- `Concurrent` と、挿入の長さを時間で決めた `Interpolate`: タイマーが
+  止まるのは、そのスケジュール自身の強化子の間だけ。
+- `Alternative`・`Conjunctive`: どちらの成分が出した強化子でも、複合の
+  強化子として 1 回だけ数える。
+- `Multiple`・`Chained`・`Tandem`・`Mixed`: 入った成分が待つのは、最後の
+  強化子の残りの時間だけ。
+- `Multiple`・`Mixed` に `reinforcer_duration` を渡すと、その間はコンポーネント
+  ごと止まる。コンポーネントにも提示時間があるときも、同じ強化子を 2 回は
+  除かない。待つのは、コンポーネントの提示時間のほうが長い分だけ。
+- 強化子を出さずに終わる `Chained`・`Tandem` の環と `SecondOrder` の単位は、
+  提示時間を足さない。
+
+Hearst, E. (1958). The behavioral effects of some temporally defined
+schedules of reinforcement. *Journal of the Experimental Analysis of
+Behavior*, 1(1), 45-55. https://doi.org/10.1901/jeab.1958.1-45
+
 ## LimitedHold フック
 
 - `_arm_time` (read) — 現在アーム中の失効時刻。

@@ -70,6 +70,14 @@ fn next_interval() -> float:
 - サブシード定義域: `rng.getrandbits(64)` — 64 ランダムビットを
   Fleshler-Hoffman 生成器にシードとして渡す。
 
+## 間隔の起点と強化子の提示時間
+
+`timing` と `reinforcer_duration` は [fi.md](fi.md#間隔の起点と強化子の提示時間)
+と同じ。`reinforcer_duration` を渡さないと、次の間隔は強化子の始まりから計る。
+`by_the_clock` では、前の機会が反応を待っている間に終わった間隔は、系列から
+使ったものとして進む。時計は 0 から始まるので、`now` にはセッションの時間を
+渡す。1e9 のような時刻を渡すと、最初の反応でそこまでの間隔を全部引くことになる。
+
 ## LimitedHold フック
 
 - `_arm_time` (read)

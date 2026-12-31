@@ -83,6 +83,13 @@ fn step(now, event):
   A response at exactly `now == arm_time + hold` still reinforces.
 - The wrapper does not observe the inner's reinforcement decision; it
   merely gates whether the event reaches the inner.
+- `inner` with a reinforcer duration: the window opens when the interval
+  ends, never during the reinforcer. A withdrawn opportunity adds no
+  reinforcer time.
+- `inner` timed `by_the_clock`: a withdrawal does not anchor the next
+  window at `now`. The clock keeps its place, and withdrawals are repeated
+  until a window that has not expired. An opportunity that comes due during
+  the reinforcer has its window from the end of the reinforcer.
 
 ## Determinism
 

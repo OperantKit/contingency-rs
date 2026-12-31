@@ -179,6 +179,11 @@ impl Schedule for Conjunctive {
         self.first.component.activate(now, since_reinforcer);
         self.second.component.activate(now, since_reinforcer);
     }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        self.first.component.last_reinforcer(now, since);
+        self.second.component.last_reinforcer(now, since);
+    }
 }
 
 #[cfg(test)]

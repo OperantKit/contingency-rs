@@ -24,28 +24,75 @@
 //! A schedule used alone starts its clock on its first step. As a
 //! component of a sequence compound (Multiple, Chained, Tandem, Mixed)
 //! it starts at the transition into it ([`Schedule::activate`]).
+//! With a reinforcer duration, an interval that begins or goes on at a
+//! transition waits only as far as the last reinforcer of the compound is
+//! still presented: after the completion of a non-terminal link, once that
+//! reinforcer has ended, it begins at once.
 //!
 //! # Single-fire per step
 //!
 //! If [`Schedule::step`] is called with a `now` that has advanced by
 //! more than one scheduled interval since the last call, **only one**
-//! reinforcer is emitted. After firing, the schedule's reference time
-//! is set to `now`, so subsequent steps wait a full new interval. The
-//! caller is responsible for stepping frequently enough that this
-//! behaviour matches the experimenter's intent.
+//! reinforcer is emitted. The caller is responsible for stepping
+//! frequently enough that this behaviour matches the experimenter's
+//! intent.
+//!
+//! # Interval origin
+//!
+//! [`Timing`] decides where the next interval is timed from:
+//!
+//! * [`Timing::FromReinforcer`] (the default): the timer stops while the
+//!   reinforcer is presented and the next interval is timed from the end
+//!   of the reinforcer — the step that delivered it plus the configured
+//!   reinforcer duration (0 by default). Session time excluding
+//!   reinforcer time advances by exactly one interval per reinforcer,
+//!   and a late step delays every later reinforcer. Procedures that stop
+//!   the timers during reinforcement and exclude reinforcement time from
+//!   the session include Catania and Reynolds (1968, p. 329), Igaki and
+//!   Sakagami (2004, p. 142) and Thrailkill et al. (2018). A caller that
+//!   already passes a `now` excluding reinforcer time leaves the
+//!   duration at 0.
+//! * [`Timing::ByTheClock`]: each interval is timed from the end of the
+//!   preceding interval rather than from the reinforcer, as in the
+//!   random-interval schedules of Farmer (1963, p. 607) and the fixed
+//!   intervals timed "by the clock" (Hearst, 1958, p. 47). The clock is
+//!   not stopped during reinforcement (Catania & Reynolds, 1968, p. 378),
+//!   so neither the reinforcer duration nor late steps accumulate. A due
+//!   time that falls while the previous reinforcer is still presented is
+//!   delivered as soon as that reinforcer ends (the 0-s interval of
+//!   Catania & Reynolds, 1968, p. 378).
 //!
 //! # References
 //!
+//! - Bancroft, S. L., & Bourret, J. C. (2008). Generating variable and
+//!   random schedules of reinforcement using Microsoft Excel macros.
+//!   *Journal of Applied Behavior Analysis*, 41(2), 227-235.
+//!   <https://doi.org/10.1901/jaba.2008.41-227>
 //! - Catania, A. C., & Reynolds, G. S. (1968). A quantitative analysis
 //!   of the responding maintained by interval schedules of
 //!   reinforcement. *Journal of the Experimental Analysis of Behavior*,
 //!   11(3, Pt. 2), 327-383. <https://doi.org/10.1901/jeab.1968.11-s327>
+//! - Farmer, J. (1963). Properties of behavior under random interval
+//!   reinforcement schedules. *Journal of the Experimental Analysis of
+//!   Behavior*, 6(4), 607-616. <https://doi.org/10.1901/jeab.1963.6-607>
 //! - Fleshler, M., & Hoffman, H. S. (1962). A progression for
 //!   generating variable-interval schedules. *Journal of the
 //!   Experimental Analysis of Behavior*, 5(4), 529-530.
 //!   <https://doi.org/10.1901/jeab.1962.5-529>
+//! - Hearst, E. (1958). The behavioral effects of some temporally
+//!   defined schedules of reinforcement. *Journal of the Experimental
+//!   Analysis of Behavior*, 1(1), 45-55.
+//!   <https://doi.org/10.1901/jeab.1958.1-45>
+//! - Igaki, T., & Sakagami, T. (2004). Resistance to change in
+//!   goldfish. *Behavioural Processes*, 66(2), 139-152.
+//!   <https://doi.org/10.1016/j.beproc.2004.01.009>
 //! - Skinner, B. F. (1957). *Schedules of reinforcement* (with
 //!   C. B. Ferster). Appleton-Century-Crofts.
+//! - Thrailkill, E. A., Kimball, R. T., Kelley, M. E., Craig, A. R., &
+//!   Podlesnik, C. A. (2018). Greater reinforcement rate during training
+//!   increases spontaneous recovery. *Journal of the Experimental
+//!   Analysis of Behavior*, 109(1), 238-252.
+//!   <https://doi.org/10.1002/jeab.307>
 //! - Zeiler, M. D. (1968). Fixed and variable schedules of
 //!   response-independent reinforcement. *Journal of the Experimental
 //!   Analysis of Behavior*, 11(4), 405-414.
@@ -65,6 +112,241 @@ use crate::{
     types::{Outcome, Reinforcer, ResponseEvent},
     Result,
 };
+
+// ---------------------------------------------------------------------
+// Interval origin
+// ---------------------------------------------------------------------
+
+/// Where the next inter-reinforcer interval of [`FT`], [`VT`] and [`RT`]
+/// is timed from. FI and VI take the same setting; see
+/// [`crate::schedules::interval`].
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Default)]
+pub enum Timing {
+    /// The default. The timer stops while the reinforcer is presented
+    /// and the next interval is timed from the end of the reinforcer
+    /// (the step that delivered it plus the configured reinforcer
+    /// duration). Session time excluding reinforcer time therefore
+    /// advances by exactly one interval per reinforcer, and a step that
+    /// comes late delays every later reinforcer.
+    #[default]
+    FromReinforcer,
+    /// Each interval is timed from the end of the preceding interval
+    /// ("by the clock"), not from the reinforcer. The clock keeps running
+    /// during reinforcement, so the reinforcer duration and late steps do
+    /// not accumulate: the reinforcer comes on the first step at or after
+    /// each due time. A due time that falls while the previous reinforcer
+    /// is still presented (an interval shorter than the reinforcer) is
+    /// delivered on the first step at or after that reinforcer ends — a
+    /// 0-s interval from its end. Due times that one step passes over are
+    /// delivered once, not queued; VT and RT use up one interval per
+    /// dropped due time.
+    ByTheClock,
+}
+
+impl Timing {
+    /// Parse the spec name: `"from_reinforcer"` or `"by_the_clock"`.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] for any other name.
+    pub fn parse(name: &str) -> Result<Self> {
+        match name {
+            "from_reinforcer" => Ok(Self::FromReinforcer),
+            "by_the_clock" => Ok(Self::ByTheClock),
+            other => Err(ContingencyError::Config(format!(
+                "timing must be \"from_reinforcer\" or \"by_the_clock\", got {other:?}"
+            ))),
+        }
+    }
+
+    /// The spec name of this timing.
+    pub fn name(self) -> &'static str {
+        match self {
+            Self::FromReinforcer => "from_reinforcer",
+            Self::ByTheClock => "by_the_clock",
+        }
+    }
+}
+
+/// The start of the current interval, kept by [`Timing`].
+#[derive(Debug, Clone, Default)]
+struct IntervalClock {
+    timing: Timing,
+    reinforcer_duration: f64,
+    /// The first step's `now`, or the activation: the origin of the
+    /// clock grid.
+    origin: Option<f64>,
+    /// When the current interval began.
+    start: Option<f64>,
+    /// When the last reinforcer ends (its step plus the reinforcer duration).
+    busy_until: Option<f64>,
+    /// The time of the last step or restart, on the current clock.
+    mark: f64,
+}
+
+impl IntervalClock {
+    fn configured(timing: Timing, reinforcer_duration: f64) -> Result<Self> {
+        if !reinforcer_duration.is_finite() || reinforcer_duration < 0.0 {
+            return Err(ContingencyError::Config(format!(
+                "reinforcer_duration must be finite and >= 0, got {reinforcer_duration}"
+            )));
+        }
+        Ok(Self {
+            timing,
+            reinforcer_duration,
+            ..Self::default()
+        })
+    }
+
+    /// Whether an interval of `required` has elapsed at `now` (by the
+    /// clock, also whether the last reinforcer has ended). The first call
+    /// anchors the clock at `now` and returns `false`.
+    fn due(&mut self, now: f64, required: f64) -> bool {
+        self.mark = now;
+        let Some(start) = self.start else {
+            self.origin = Some(now);
+            self.start = Some(now);
+            return false;
+        };
+        let ended = self.busy_until.is_none_or(|end| now + TIME_TOL >= end);
+        now - start + TIME_TOL >= required && ended
+    }
+
+    /// The schedule came into force at `now`, `since_reinforcer` after the
+    /// last reinforcer. A clock that has not started starts at `now`.
+    /// Timed from the reinforcer, the interval goes on when the rest of
+    /// that reinforcer is over; this replaces what was left of the
+    /// presentation known before, because this clock stood still while
+    /// another component was in force.
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        let rest =
+            since_reinforcer.map_or(0.0, |since| (self.reinforcer_duration - since).max(0.0));
+        let known = self.busy_until.map_or(0.0, |end| (end - now).max(0.0));
+        let start = self.start.unwrap_or(now);
+        self.origin.get_or_insert(now);
+        self.busy_until = Some(now + rest);
+        self.start = Some(match self.timing {
+            Timing::FromReinforcer => start - known + rest,
+            Timing::ByTheClock => start,
+        });
+    }
+
+    /// [`Schedule::last_reinforcer`]. Without a reinforcer duration, or
+    /// before the clock has started, there is nothing to wait for.
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        if self.reinforcer_duration > 0.0 && self.start.is_some() {
+            self.activate(now, since);
+        }
+    }
+
+    /// Start the next interval after a reinforcer delivered at `now` that
+    /// ended an interval of `spent` (VT, RT). By the clock the caller then
+    /// drops the intervals that also ended by `now` with [`Self::skip`].
+    fn begin_next(&mut self, now: f64, spent: f64) {
+        let start = self.start.unwrap_or(now);
+        self.busy_until = Some(now + self.reinforcer_duration);
+        self.start = Some(match self.timing {
+            Timing::FromReinforcer => now + self.reinforcer_duration,
+            Timing::ByTheClock => start + spent,
+        });
+    }
+
+    /// FT: like [`Self::begin_next`] with every interval `interval`. By
+    /// the clock the next due time is the first multiple of `interval`
+    /// from the origin after `now`, computed directly so that neither a
+    /// long gap nor the float sum of many intervals is iterated.
+    fn begin_next_fixed(&mut self, now: f64, interval: f64) {
+        self.busy_until = Some(now + self.reinforcer_duration);
+        self.start = Some(
+            self.last_on_the_clock(now, interval)
+                .unwrap_or(now + self.reinforcer_duration),
+        );
+    }
+
+    /// By the clock, whether the interval `required` that has just begun
+    /// already ended at `now` (so it is dropped rather than queued).
+    fn passed(&self, now: f64, required: f64) -> bool {
+        match (self.timing, self.start) {
+            (Timing::ByTheClock, Some(start)) => start + required <= now + TIME_TOL,
+            _ => false,
+        }
+    }
+
+    /// Drop the interval `required`; `false` if the start could not
+    /// advance (an interval below the float resolution of the start), so
+    /// the caller stops dropping instead of looping.
+    fn skip(&mut self, required: f64) -> bool {
+        match self.start {
+            Some(start) if start + required > start => {
+                self.start = Some(start + required);
+                true
+            }
+            _ => false,
+        }
+    }
+
+    /// Whether an interval of `required` is over at `now` and its
+    /// reinforcer has not been delivered.
+    fn is_set_up(&self, now: f64, required: f64) -> bool {
+        self.start
+            .is_some_and(|start| now - start + TIME_TOL >= required)
+    }
+
+    /// Take back the reinforcer of an interval of `spent` that is over at
+    /// `now`. By the clock the caller then drops the intervals that also
+    /// ended by `now` with [`Self::skip`] (VT, RT).
+    fn cancel(&mut self, now: f64, spent: f64) {
+        self.start = Some(match (self.timing, self.start) {
+            (Timing::ByTheClock, Some(start)) => start + spent,
+            _ => now,
+        });
+    }
+
+    /// FT: like [`Self::cancel`] with every interval `interval`.
+    fn cancel_fixed(&mut self, now: f64, interval: f64) {
+        self.start = Some(self.last_on_the_clock(now, interval).unwrap_or(now));
+    }
+
+    /// By the clock, the last multiple of `interval` from the origin by
+    /// `now`.
+    fn last_on_the_clock(&self, now: f64, interval: f64) -> Option<f64> {
+        let origin = self.origin.filter(|_| self.timing == Timing::ByTheClock)?;
+        let k = ((now + TIME_TOL - origin) / interval).floor();
+        Some(origin + k * interval)
+    }
+
+    fn reset(&mut self) {
+        self.origin = None;
+        self.start = None;
+        self.busy_until = None;
+        self.mark = 0.0;
+    }
+
+    /// A compound delivered a reinforcer at `now`, which may be on another
+    /// clock than the last step. By the clock the interval in progress goes
+    /// on. Timed from the reinforcer, the next one begins at the end of the
+    /// reinforcer; without a reinforcer duration it begins at the next step
+    /// or at [`Schedule::activate`]. Returns whether a new interval begins.
+    fn restart(&mut self, now: f64) -> bool {
+        let started = self.start.is_some();
+        if self.timing == Timing::ByTheClock {
+            let shift = (now - self.mark).min(0.0);
+            self.origin = self.origin.map(|t| t + shift);
+            self.start = self.start.map(|t| t + shift);
+            self.busy_until = started.then_some(now + self.reinforcer_duration);
+            self.mark = now;
+            return false;
+        }
+        self.reset();
+        if started && self.reinforcer_duration > 0.0 {
+            let end = now + self.reinforcer_duration;
+            self.origin = Some(now);
+            self.busy_until = Some(end);
+            self.start = Some(end);
+        }
+        true
+    }
+}
 
 // ---------------------------------------------------------------------
 // FT — Fixed Time
@@ -89,7 +371,7 @@ use crate::{
 #[derive(Debug, Clone)]
 pub struct FT {
     interval: f64,
-    anchor: Option<f64>,
+    clock: IntervalClock,
     last_now: Option<f64>,
 }
 
@@ -108,9 +390,32 @@ impl FT {
         }
         Ok(Self {
             interval,
-            anchor: None,
+            clock: IntervalClock::default(),
             last_now: None,
         })
+    }
+
+    /// Set where each interval is timed from and how long a reinforcer
+    /// is presented (see [`Timing`]). [`Self::new`] gives
+    /// `Timing::FromReinforcer` with a reinforcer duration of 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] if `reinforcer_duration` is
+    /// negative or non-finite.
+    pub fn with_timing(mut self, timing: Timing, reinforcer_duration: f64) -> Result<Self> {
+        self.clock = IntervalClock::configured(timing, reinforcer_duration)?;
+        Ok(self)
+    }
+
+    /// Where each interval is timed from.
+    pub fn timing(&self) -> Timing {
+        self.clock.timing
+    }
+
+    /// The configured reinforcer duration.
+    pub fn reinforcer_duration(&self) -> f64 {
+        self.clock.reinforcer_duration
     }
 
     /// The configured fixed interval.
@@ -124,30 +429,33 @@ impl Schedule for FT {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
         self.last_now = Some(now);
-        match self.anchor {
-            None => {
-                self.anchor = Some(now);
-                Ok(Outcome::empty())
-            }
-            Some(anchor) => {
-                if now - anchor + TIME_TOL >= self.interval {
-                    self.anchor = Some(now);
-                    Ok(Outcome::reinforced(Reinforcer::at(now)))
-                } else {
-                    Ok(Outcome::empty())
-                }
-            }
+        if !self.clock.due(now, self.interval) {
+            return Ok(Outcome::empty());
         }
+        self.clock.begin_next_fixed(now, self.interval);
+        Ok(Outcome::reinforced(Reinforcer::at(now)))
     }
 
     fn reset(&mut self) {
-        self.anchor = None;
+        self.clock.reset();
         self.last_now = None;
     }
 
-    /// The first interval begins at `now`; one that has begun goes on.
-    fn activate(&mut self, now: f64, _since_reinforcer: Option<f64>) {
-        self.anchor.get_or_insert(now);
+    /// The next interval is timed from the reinforcer at `now`, or goes on
+    /// by the clock (see [`Timing`]).
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.clock.restart(now);
+        self.last_now = None;
+    }
+
+    /// The first interval begins at `now` (see [`Timing`]); one that has
+    /// begun goes on.
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.clock.activate(now, since_reinforcer);
+    }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        self.clock.last_reinforcer(now, since);
     }
 
     fn tells_set_up(&self) -> bool {
@@ -159,11 +467,8 @@ impl Schedule for FT {
     }
 
     fn cancel_set_up(&mut self, now: f64) {
-        if self
-            .anchor
-            .is_some_and(|anchor| now - anchor + TIME_TOL >= self.interval)
-        {
-            self.anchor = Some(now);
+        if self.clock.is_set_up(now, self.interval) {
+            self.clock.cancel_fixed(now, self.interval);
         }
     }
 }
@@ -206,7 +511,7 @@ pub struct VT {
     sequence: Vec<f64>,
     cursor: usize,
     required: f64,
-    anchor: Option<f64>,
+    clock: IntervalClock,
     last_now: Option<f64>,
 }
 
@@ -237,11 +542,34 @@ impl VT {
             sequence: Vec::new(),
             cursor: 0,
             required: 0.0,
-            anchor: None,
+            clock: IntervalClock::default(),
             last_now: None,
         };
         this.reload_sequence();
         Ok(this)
+    }
+
+    /// Set where each interval is timed from and how long a reinforcer
+    /// is presented (see [`Timing`]). [`Self::new`] gives
+    /// `Timing::FromReinforcer` with a reinforcer duration of 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] if `reinforcer_duration` is
+    /// negative or non-finite.
+    pub fn with_timing(mut self, timing: Timing, reinforcer_duration: f64) -> Result<Self> {
+        self.clock = IntervalClock::configured(timing, reinforcer_duration)?;
+        Ok(self)
+    }
+
+    /// Where each interval is timed from.
+    pub fn timing(&self) -> Timing {
+        self.clock.timing
+    }
+
+    /// The configured reinforcer duration.
+    pub fn reinforcer_duration(&self) -> f64 {
+        self.clock.reinforcer_duration
     }
 
     /// Configured mean interval.
@@ -267,6 +595,15 @@ impl VT {
         self.required = self.sequence[0];
     }
 
+    /// Take the next interval; by the clock, drop those that also ended by
+    /// `now`.
+    fn next_requirement(&mut self, now: f64) {
+        self.advance_requirement();
+        while self.clock.passed(now, self.required) && self.clock.skip(self.required) {
+            self.advance_requirement();
+        }
+    }
+
     fn advance_requirement(&mut self) {
         self.cursor += 1;
         if self.cursor >= self.sequence.len() {
@@ -282,43 +619,38 @@ impl Schedule for VT {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
         self.last_now = Some(now);
-        match self.anchor {
-            None => {
-                self.anchor = Some(now);
-                Ok(Outcome::empty())
-            }
-            Some(anchor) => {
-                if now - anchor + TIME_TOL >= self.required {
-                    self.anchor = Some(now);
-                    self.advance_requirement();
-                    Ok(Outcome::reinforced(Reinforcer::at(now)))
-                } else {
-                    Ok(Outcome::empty())
-                }
-            }
+        if !self.clock.due(now, self.required) {
+            return Ok(Outcome::empty());
         }
+        self.clock.begin_next(now, self.required);
+        self.next_requirement(now);
+        Ok(Outcome::reinforced(Reinforcer::at(now)))
     }
 
     fn reset(&mut self) {
         self.master_rng = PyRandom::from_optional_seed(self.master_seed);
-        self.anchor = None;
+        self.clock.reset();
         self.last_now = None;
         self.reload_sequence();
     }
 
-    /// The first interval begins at `now`; one that has begun goes on.
-    fn activate(&mut self, now: f64, _since_reinforcer: Option<f64>) {
-        self.anchor.get_or_insert(now);
+    /// The first interval begins at `now` (see [`Timing`]); one that has
+    /// begun goes on.
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.clock.activate(now, since_reinforcer);
+    }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        self.clock.last_reinforcer(now, since);
     }
 
     /// Time the next interval of the series from the next step. After
     /// its own reinforcer (`reinforced`) that interval has already been
     /// taken.
-    fn restart(&mut self, _now: f64, reinforced: bool) {
-        if !reinforced {
+    fn restart(&mut self, now: f64, reinforced: bool) {
+        if self.clock.restart(now) && !reinforced {
             self.advance_requirement();
         }
-        self.anchor = None;
         self.last_now = None;
     }
 
@@ -331,12 +663,9 @@ impl Schedule for VT {
     }
 
     fn cancel_set_up(&mut self, now: f64) {
-        if self
-            .anchor
-            .is_some_and(|anchor| now - anchor + TIME_TOL >= self.required)
-        {
-            self.anchor = Some(now);
-            self.advance_requirement();
+        if self.clock.is_set_up(now, self.required) {
+            self.clock.cancel(now, self.required);
+            self.next_requirement(now);
         }
     }
 }
@@ -371,7 +700,7 @@ pub struct RT {
     initial_rng: PyRandom,
     current_rng: PyRandom,
     required: f64,
-    anchor: Option<f64>,
+    clock: IntervalClock,
     last_now: Option<f64>,
 }
 
@@ -397,14 +726,46 @@ impl RT {
             initial_rng,
             current_rng,
             required,
-            anchor: None,
+            clock: IntervalClock::default(),
             last_now: None,
         })
+    }
+
+    /// Set where each interval is timed from and how long a reinforcer
+    /// is presented (see [`Timing`]). [`Self::new`] gives
+    /// `Timing::FromReinforcer` with a reinforcer duration of 0.
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] if `reinforcer_duration` is
+    /// negative or non-finite.
+    pub fn with_timing(mut self, timing: Timing, reinforcer_duration: f64) -> Result<Self> {
+        self.clock = IntervalClock::configured(timing, reinforcer_duration)?;
+        Ok(self)
+    }
+
+    /// Where each interval is timed from.
+    pub fn timing(&self) -> Timing {
+        self.clock.timing
+    }
+
+    /// The configured reinforcer duration.
+    pub fn reinforcer_duration(&self) -> f64 {
+        self.clock.reinforcer_duration
     }
 
     /// Configured mean interval.
     pub fn mean_interval(&self) -> f64 {
         self.mean
+    }
+
+    /// Take the next interval; by the clock, drop those that also ended by
+    /// `now`.
+    fn next_requirement(&mut self, now: f64) {
+        self.required = Self::draw_interval(&mut self.current_rng, self.mean);
+        while self.clock.passed(now, self.required) && self.clock.skip(self.required) {
+            self.required = Self::draw_interval(&mut self.current_rng, self.mean);
+        }
     }
 
     fn draw_interval(rng: &mut PyRandom, mean: f64) -> f64 {
@@ -420,42 +781,37 @@ impl Schedule for RT {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
         self.last_now = Some(now);
-        match self.anchor {
-            None => {
-                self.anchor = Some(now);
-                Ok(Outcome::empty())
-            }
-            Some(anchor) => {
-                if now - anchor + TIME_TOL >= self.required {
-                    self.anchor = Some(now);
-                    self.required = Self::draw_interval(&mut self.current_rng, self.mean);
-                    Ok(Outcome::reinforced(Reinforcer::at(now)))
-                } else {
-                    Ok(Outcome::empty())
-                }
-            }
+        if !self.clock.due(now, self.required) {
+            return Ok(Outcome::empty());
         }
+        self.clock.begin_next(now, self.required);
+        self.next_requirement(now);
+        Ok(Outcome::reinforced(Reinforcer::at(now)))
     }
 
     fn reset(&mut self) {
         self.current_rng = self.initial_rng.clone();
         self.required = Self::draw_interval(&mut self.current_rng, self.mean);
-        self.anchor = None;
+        self.clock.reset();
         self.last_now = None;
     }
 
-    /// The first interval begins at `now`; one that has begun goes on.
-    fn activate(&mut self, now: f64, _since_reinforcer: Option<f64>) {
-        self.anchor.get_or_insert(now);
+    /// The first interval begins at `now` (see [`Timing`]); one that has
+    /// begun goes on.
+    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.clock.activate(now, since_reinforcer);
+    }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        self.clock.last_reinforcer(now, since);
     }
 
     /// Time the next interval drawn from the next step. After its own
     /// reinforcer (`reinforced`) that interval has already been drawn.
-    fn restart(&mut self, _now: f64, reinforced: bool) {
-        if !reinforced {
+    fn restart(&mut self, now: f64, reinforced: bool) {
+        if self.clock.restart(now) && !reinforced {
             self.required = Self::draw_interval(&mut self.current_rng, self.mean);
         }
-        self.anchor = None;
         self.last_now = None;
     }
 
@@ -468,12 +824,9 @@ impl Schedule for RT {
     }
 
     fn cancel_set_up(&mut self, now: f64) {
-        if self
-            .anchor
-            .is_some_and(|anchor| now - anchor + TIME_TOL >= self.required)
-        {
-            self.anchor = Some(now);
-            self.required = Self::draw_interval(&mut self.current_rng, self.mean);
+        if self.clock.is_set_up(now, self.required) {
+            self.clock.cancel(now, self.required);
+            self.next_requirement(now);
         }
     }
 }
@@ -960,6 +1313,324 @@ mod tests {
             s.step(1.0, Some(&ev)),
             Err(ContingencyError::State(_))
         ));
+    }
+
+    /// Times at which `s` reinforces when stepped at every `now` in `steps`.
+    fn fire_times(s: &mut dyn Schedule, steps: &[f64]) -> Vec<f64> {
+        steps
+            .iter()
+            .filter_map(|&t| s.step(t, None).unwrap().reinforcer.map(|r| r.time))
+            .collect()
+    }
+
+    fn grid(dt: f64, until: f64) -> Vec<f64> {
+        let n = (until / dt).round() as usize;
+        (0..=n).map(|i| i as f64 * dt).collect()
+    }
+
+    fn assert_times(got: &[f64], expected: &[f64]) {
+        assert_eq!(
+            got.len(),
+            expected.len(),
+            "got {got:?}, expected {expected:?}"
+        );
+        for (g, e) in got.iter().zip(expected) {
+            assert!((g - e).abs() < 1e-9, "got {got:?}, expected {expected:?}");
+        }
+    }
+
+    #[test]
+    fn timing_parses_its_names() {
+        assert_eq!(
+            Timing::parse("from_reinforcer").unwrap(),
+            Timing::FromReinforcer
+        );
+        assert_eq!(Timing::parse("by_the_clock").unwrap(), Timing::ByTheClock);
+        assert!(Timing::parse("clock").is_err());
+        assert_eq!(Timing::default(), Timing::FromReinforcer);
+    }
+
+    #[test]
+    fn reinforcer_duration_must_be_finite_and_non_negative() {
+        assert!(FT::new(5.0)
+            .unwrap()
+            .with_timing(Timing::FromReinforcer, -1.0)
+            .is_err());
+        assert!(FT::new(5.0)
+            .unwrap()
+            .with_timing(Timing::FromReinforcer, f64::NAN)
+            .is_err());
+        assert!(VT::new(5.0, 12, Some(1))
+            .unwrap()
+            .with_timing(Timing::ByTheClock, f64::INFINITY)
+            .is_err());
+        assert!(RT::new(5.0, Some(1))
+            .unwrap()
+            .with_timing(Timing::FromReinforcer, -0.5)
+            .is_err());
+    }
+
+    #[test]
+    fn ft_default_times_each_interval_from_the_reinforcer_end() {
+        // FT 10 with a 3-s reinforcer, stepped every 0.5 s. The timer
+        // stops while the reinforcer is presented, so in real time the
+        // reinforcers come at 10, 23, 36, 49 and in session time (real
+        // time minus the reinforcer time already spent) at 10, 20, 30, 40.
+        let mut s = FT::new(10.0)
+            .unwrap()
+            .with_timing(Timing::FromReinforcer, 3.0)
+            .unwrap();
+        let got = fire_times(&mut s, &grid(0.5, 55.0));
+        assert_times(&got, &[10.0, 23.0, 36.0, 49.0]);
+        let session: Vec<f64> = got
+            .iter()
+            .enumerate()
+            .map(|(k, t)| t - 3.0 * k as f64)
+            .collect();
+        assert_times(&session, &[10.0, 20.0, 30.0, 40.0]);
+    }
+
+    #[test]
+    fn ft_default_lets_late_steps_accumulate() {
+        // Steps every 3 s: each reinforcer is late, and the next interval
+        // is timed from the step that delivered it, so the lag carries over.
+        let mut s = FT::new(10.0).unwrap();
+        assert_times(
+            &fire_times(&mut s, &grid(3.0, 60.0)),
+            &[12.0, 24.0, 36.0, 48.0, 60.0],
+        );
+    }
+
+    #[test]
+    fn ft_by_the_clock_holds_coarse_steps_to_the_grid() {
+        // Same 3-s steps: the reinforcer comes at the first step at or
+        // after 10, 20, 30, ... so the lag does not carry over.
+        let mut s = FT::new(10.0)
+            .unwrap()
+            .with_timing(Timing::ByTheClock, 0.0)
+            .unwrap();
+        assert_times(
+            &fire_times(&mut s, &grid(3.0, 60.0)),
+            &[12.0, 21.0, 30.0, 42.0, 51.0, 60.0],
+        );
+    }
+
+    #[test]
+    fn ft_by_the_clock_keeps_running_during_reinforcement() {
+        // FT 10 by the clock with a 3-s reinforcer: the clock is not
+        // stopped, so the reinforcers stay on 10, 20, 30, 40.
+        let mut s = FT::new(10.0)
+            .unwrap()
+            .with_timing(Timing::ByTheClock, 3.0)
+            .unwrap();
+        assert_times(
+            &fire_times(&mut s, &grid(0.5, 45.0)),
+            &[10.0, 20.0, 30.0, 40.0],
+        );
+        // T shorter than the reinforcer: each due time (8, 12, 16) falls
+        // while the previous reinforcer is still presented, so each comes
+        // as soon as that reinforcer ends — a 0-s interval from its end.
+        let mut s = FT::new(4.0)
+            .unwrap()
+            .with_timing(Timing::ByTheClock, 5.0)
+            .unwrap();
+        assert_times(
+            &fire_times(&mut s, &grid(0.5, 20.0)),
+            &[4.0, 9.0, 14.0, 19.0],
+        );
+    }
+
+    #[test]
+    fn ft_by_the_clock_does_not_drift_over_many_intervals() {
+        // 0.1 has no exact binary form; summing it a million times drifts by
+        // more than TIME_TOL. Stepped exactly at k * 0.1, every step after
+        // the first must reinforce.
+        let mut s = FT::new(0.1)
+            .unwrap()
+            .with_timing(Timing::ByTheClock, 0.0)
+            .unwrap();
+        let steps: Vec<f64> = (0..=1_000_000).map(|k| k as f64 * 0.1).collect();
+        assert_eq!(fire_times(&mut s, &steps).len(), 1_000_000);
+    }
+
+    #[test]
+    fn by_the_clock_crosses_a_long_gap_without_iterating_it() {
+        let mut s = FT::new(0.001)
+            .unwrap()
+            .with_timing(Timing::ByTheClock, 0.0)
+            .unwrap();
+        let got = fire_times(&mut s, &[0.0, 1.0e6, 1.0e6 + 0.0005, 1.0e6 + 0.001]);
+        assert_times(&got, &[1.0e6, 1.0e6 + 0.001]);
+        // An interval below the float resolution of the start cannot be
+        // dropped; the loop stops instead of spinning.
+        let mut clock = IntervalClock::configured(Timing::ByTheClock, 0.0).unwrap();
+        assert!(!clock.due(1.0e16, 1.0));
+        assert!(!clock.skip(1.0e-3));
+    }
+
+    #[test]
+    fn ft_by_the_clock_delivers_once_for_grid_points_skipped_by_one_step() {
+        let mut s = FT::new(10.0)
+            .unwrap()
+            .with_timing(Timing::ByTheClock, 0.0)
+            .unwrap();
+        assert_times(
+            &fire_times(&mut s, &[0.0, 35.0, 39.0, 40.0, 49.0, 50.0]),
+            &[35.0, 40.0, 50.0],
+        );
+    }
+
+    #[test]
+    fn ft_by_the_clock_reset_reanchors_the_grid() {
+        let mut s = FT::new(10.0)
+            .unwrap()
+            .with_timing(Timing::ByTheClock, 0.0)
+            .unwrap();
+        fire_times(&mut s, &[0.0, 10.0]);
+        s.reset();
+        assert_times(
+            &fire_times(&mut s, &[100.0, 109.0, 110.0, 121.0]),
+            &[110.0, 121.0],
+        );
+    }
+
+    #[test]
+    fn spec_reads_timing_and_reinforcer_duration() {
+        use serde_json::json;
+        let build = |params| crate::spec::from_spec(&json!({"type": "FT", "params": params}));
+        let mut clock = build(json!({"interval": 10.0, "timing": "by_the_clock"})).unwrap();
+        assert_times(
+            &fire_times(clock.as_mut(), &grid(3.0, 30.0)),
+            &[12.0, 21.0, 30.0],
+        );
+        let mut held = build(json!({"interval": 10.0, "reinforcer_duration": 3.0})).unwrap();
+        assert_times(&fire_times(held.as_mut(), &grid(0.5, 25.0)), &[10.0, 23.0]);
+        assert!(build(json!({"interval": 10.0, "timing": "clock"})).is_err());
+        assert!(build(json!({"interval": 10.0, "reinforcer_duration": -1.0})).is_err());
+        let steps = grid(1.5, 200.0);
+        let params = json!({"mean_interval": 5.0, "seed": 1,
+            "timing": "by_the_clock", "reinforcer_duration": 2.0});
+        let mut vt = crate::spec::from_spec(&json!({"type": "VT", "params": params})).unwrap();
+        let mut vt_direct = VT::new(5.0, 12, Some(1))
+            .unwrap()
+            .with_timing(Timing::ByTheClock, 2.0)
+            .unwrap();
+        let mut vt_default = VT::new(5.0, 12, Some(1)).unwrap();
+        let got = fire_times(vt.as_mut(), &steps);
+        assert_times(&got, &fire_times(&mut vt_direct, &steps));
+        assert_ne!(got, fire_times(&mut vt_default, &steps));
+        let mut rt = crate::spec::from_spec(&json!({"type": "RT", "params": params})).unwrap();
+        let mut rt_direct = RT::new(5.0, Some(1))
+            .unwrap()
+            .with_timing(Timing::ByTheClock, 2.0)
+            .unwrap();
+        let mut rt_default = RT::new(5.0, Some(1)).unwrap();
+        let got = fire_times(rt.as_mut(), &steps);
+        assert_times(&got, &fire_times(&mut rt_direct, &steps));
+        assert_ne!(got, fire_times(&mut rt_default, &steps));
+    }
+
+    /// Expected fire times when the due times are `due`, each reinforcer
+    /// lasts `duration`, and the schedule is stepped at `steps`: the first
+    /// step at or after a due time and after the previous reinforcer has
+    /// ended reinforces once, and due times it has passed are dropped.
+    fn clock_model(due: &[f64], duration: f64, steps: &[f64]) -> Vec<f64> {
+        let mut out = Vec::new();
+        let mut i = 0;
+        let mut busy_until = f64::NEG_INFINITY;
+        for &t in steps {
+            if i < due.len() && t + TIME_TOL >= due[i] && t + TIME_TOL >= busy_until {
+                out.push(t);
+                busy_until = t + duration;
+                while i < due.len() && t + TIME_TOL >= due[i] {
+                    i += 1;
+                }
+            }
+        }
+        out
+    }
+
+    fn cumulative(xs: &[f64]) -> Vec<f64> {
+        xs.iter()
+            .scan(0.0, |acc, x| {
+                *acc += x;
+                Some(*acc)
+            })
+            .collect()
+    }
+
+    #[test]
+    fn vt_by_the_clock_fires_at_the_cumulative_interval_times() {
+        let s0 = VT::new(10.0, 12, Some(3))
+            .unwrap()
+            .with_timing(Timing::ByTheClock, 2.0)
+            .unwrap();
+        let due = cumulative(&s0.sequence);
+        let steps = grid(1.5, due[11] - 1.0);
+        let mut s = s0.clone();
+        let got = fire_times(&mut s, &steps);
+        assert!(got.len() >= 8, "too few reinforcers: {got:?}");
+        assert_times(&got, &clock_model(&due, 2.0, &steps));
+    }
+
+    #[test]
+    fn vt_default_times_each_interval_from_the_reinforcer_end() {
+        let s0 = VT::new(10.0, 12, Some(3))
+            .unwrap()
+            .with_timing(Timing::FromReinforcer, 2.0)
+            .unwrap();
+        let seq = s0.sequence.clone();
+        let mut s = s0;
+        let got = fire_times(&mut s, &grid(0.25, 150.0));
+        // Each interval starts 2 s after the step that delivered the
+        // previous reinforcer and ends at the first 0.25-s step after it.
+        let mut start = 0.0;
+        for (k, t) in got.iter().enumerate() {
+            let due = start + seq[k];
+            assert!(
+                *t + TIME_TOL >= due && *t < due + 0.25,
+                "k={k} t={t} due={due}"
+            );
+            start = t + 2.0;
+        }
+        assert!(got.len() >= 8);
+    }
+
+    #[test]
+    fn rt_by_the_clock_fires_at_the_cumulative_draw_times() {
+        let s0 = RT::new(3.0, Some(11))
+            .unwrap()
+            .with_timing(Timing::ByTheClock, 1.0)
+            .unwrap();
+        let mut rng = s0.current_rng.clone();
+        let mut draws = vec![s0.required];
+        for _ in 0..40 {
+            draws.push(RT::draw_interval(&mut rng, 3.0));
+        }
+        let due = cumulative(&draws);
+        let steps = grid(0.5, due[30]);
+        let mut s = s0.clone();
+        assert_times(&fire_times(&mut s, &steps), &clock_model(&due, 1.0, &steps));
+    }
+
+    #[test]
+    fn rt_default_with_reinforcer_duration_waits_for_the_reinforcer_end() {
+        let s0 = RT::new(3.0, Some(11))
+            .unwrap()
+            .with_timing(Timing::FromReinforcer, 1.0)
+            .unwrap();
+        let mut rng = s0.current_rng.clone();
+        let mut start = 0.0;
+        let mut required = s0.required;
+        let mut s = s0;
+        let got = fire_times(&mut s, &grid(0.5, 60.0));
+        for t in &got {
+            let due = start + required;
+            assert!(*t + TIME_TOL >= due && *t < due + 0.5, "t={t} due={due}");
+            start = t + 1.0;
+            required = RT::draw_interval(&mut rng, 3.0);
+        }
+        assert!(got.len() >= 8);
     }
 
     // --- Outcome shape ------------------------------------------------

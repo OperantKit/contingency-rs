@@ -857,6 +857,20 @@ impl Schedule for Concurrent {
             s.cancel_set_up(now);
         }
     }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        for s in self.components.values_mut() {
+            s.last_reinforcer(now, since);
+        }
+        for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
+            s.last_reinforcer(now, since);
+        }
+        if let Some(cp) = self.punish_changeover.as_mut() {
+            for s in cp.schedules_mut() {
+                s.last_reinforcer(now, since);
+            }
+        }
+    }
 }
 
 // ---------------------------------------------------------------------

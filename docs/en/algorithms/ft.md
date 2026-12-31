@@ -65,6 +65,15 @@ fn step(now, event):
   emitted and `anchor = now`. The next reinforcer therefore requires a
   full additional `interval`. FT does not queue missed reinforcers.
 
+## Interval origin and the duration of the reinforcer
+
+`timing` and `reinforcer_duration` work as in
+[fi.md](fi.md#interval-origin-and-the-duration-of-the-reinforcer). Without
+`reinforcer_duration` the next interval is timed from the start of the
+reinforcer. By the clock, the reinforcer comes on the first step at or
+after each multiple of the interval from the first step, and multiples that
+one step passes over are delivered once.
+
 ## Determinism
 
 Deterministic. No RNG.

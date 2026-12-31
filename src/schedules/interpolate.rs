@@ -174,6 +174,11 @@ impl Schedule for Interpolate {
             self.base.activate(now, since_reinforcer);
         }
     }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        self.base.last_reinforcer(now, since);
+        self.probe.last_reinforcer(now, since);
+    }
 }
 
 #[cfg(test)]

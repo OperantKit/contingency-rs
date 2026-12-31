@@ -82,7 +82,7 @@ use crate::schedules::{
     Alternative, Chained, ChangeoverPunish, Concurrent, Conjunctive, Correction, DeltaP,
     DiscriminatedAvoidance, DroMode, Escape, GoNoGo, InterlockingSchedule, Interpolate, Lag,
     LimitedHold, MatchingToSample, Mixed, Multiple, Overlay, Percentile, PercentileDirection,
-    PercentileTarget, ProgressiveRatio, ResponseCost, SecondOrder, Sidman, Tandem, Timeout,
+    PercentileTarget, ProgressiveRatio, ResponseCost, SecondOrder, Sidman, Tandem, Timeout, Timing,
     TrialType, DRH, DRL, DRO, EXT, FI, FR, FT, RI, RR, RT, VI, VR, VT,
 };
 use crate::schedules::{OmissionRule, ProbabilisticReversal, ReversalConfig};
@@ -199,13 +199,9 @@ fn build_leaf(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
         "FI" => Box::new(build_fi(p)?),
         "VI" => Box::new(build_vi(p)?),
         "RI" => Box::new(build_ri(p)?),
-        "FT" => Box::new(FT::new(p.req_f64("interval")?)?),
-        "VT" => Box::new(VT::new(
-            p.req_f64("mean_interval")?,
-            p.opt_usize("n_intervals")?.unwrap_or(12),
-            p.opt_u64("seed")?,
-        )?),
-        "RT" => Box::new(RT::new(p.req_f64("mean_interval")?, p.opt_u64("seed")?)?),
+        "FT" => Box::new(build_ft(p)?),
+        "VT" => Box::new(build_vt(p)?),
+        "RT" => Box::new(build_rt(p)?),
         "DeltaP" => Box::new(DeltaP::new(
             p.req_f64("interval")?,
             p.req_f64("p_r")?,
@@ -681,19 +677,60 @@ fn build_limited_hold(inner: &Value, hold: f64) -> Result<Box<dyn Schedule>> {
     }
 }
 
+/// The optional `timing` (`"from_reinforcer"` by default, or
+/// `"by_the_clock"`) and `reinforcer_duration` (0 by default) of FI, VI,
+/// FT, VT and RT.
+fn time_origin(p: &Params<'_>) -> Result<(Timing, f64)> {
+    let timing = match p.opt_str("timing")? {
+        None => Timing::default(),
+        Some(name) => Timing::parse(name).map_err(|_| p.bad_value("timing", name))?,
+    };
+    Ok((timing, p.opt_f64("reinforcer_duration")?.unwrap_or(0.0)))
+}
+
+fn build_ft(p: &Params<'_>) -> Result<FT> {
+    let (timing, duration) = time_origin(p)?;
+    FT::new(p.req_f64("interval")?)?.with_timing(timing, duration)
+}
+
+fn build_vt(p: &Params<'_>) -> Result<VT> {
+    let (timing, duration) = time_origin(p)?;
+    VT::new(
+        p.req_f64("mean_interval")?,
+        p.opt_usize("n_intervals")?.unwrap_or(12),
+        p.opt_u64("seed")?,
+    )?
+    .with_timing(timing, duration)
+}
+
+fn build_rt(p: &Params<'_>) -> Result<RT> {
+    let (timing, duration) = time_origin(p)?;
+    RT::new(p.req_f64("mean_interval")?, p.opt_u64("seed")?)?.with_timing(timing, duration)
+}
+
 fn build_fi(p: &Params<'_>) -> Result<FI> {
-    FI::new(p.req_f64("interval")?)
+    let (timing, duration) = time_origin(p)?;
+    FI::new(p.req_f64("interval")?)?.with_timing(timing, duration)
 }
 
 fn build_vi(p: &Params<'_>) -> Result<VI> {
+    let (timing, duration) = time_origin(p)?;
     VI::new(
         p.req_f64("mean_interval")?,
         p.opt_usize("n_intervals")?.unwrap_or(12),
         p.opt_u64("seed")?,
-    )
+    )?
+    .with_timing(timing, duration)
 }
 
+/// RI has no setting for the origin of its intervals: a spec that asks for
+/// one is an error, not ignored.
 fn build_ri(p: &Params<'_>) -> Result<RI> {
+    if time_origin(p)? != (Timing::default(), 0.0) {
+        return Err(config(
+            "RI: \"timing\" and \"reinforcer_duration\" are not supported".to_string(),
+        ));
+    }
     RI::new(p.req_f64("mean_interval")?, p.opt_u64("seed")?)
 }
 

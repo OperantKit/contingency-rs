@@ -44,6 +44,8 @@ pub struct SecondOrder {
     overall: Tracked,
     unit: Tracked,
     last_now: Option<f64>,
+    /// When this schedule (or a compound around it) last delivered.
+    last_reinforcer: Option<f64>,
     unit_completions: u64,
 }
 
@@ -63,6 +65,7 @@ impl SecondOrder {
             overall: Tracked::new(overall),
             unit: Tracked::new(unit),
             last_now: None,
+            last_reinforcer: None,
             unit_completions: 0,
         }
     }
@@ -92,6 +95,7 @@ impl Schedule for SecondOrder {
         let overall_outcome = self.overall.step(now, synth_event.as_ref())?;
 
         if overall_outcome.reinforced {
+            self.last_reinforcer = Some(now);
             let mut meta = overall_outcome.meta;
             meta.insert("second_order".to_string(), MetaValue::Bool(true));
             return Ok(Outcome {
@@ -102,6 +106,8 @@ impl Schedule for SecondOrder {
         }
 
         if unit_outcome.reinforced {
+            self.unit
+                .last_reinforcer(now, self.last_reinforcer.map(|t| now - t));
             let mut out = Outcome::empty();
             out.meta
                 .insert("unit_completed".to_string(), MetaValue::Bool(true));
@@ -120,6 +126,7 @@ impl Schedule for SecondOrder {
     }
 
     fn reset(&mut self) {
+        self.last_reinforcer = None;
         self.overall.reset();
         self.unit.reset();
         self.last_now = None;
@@ -127,6 +134,7 @@ impl Schedule for SecondOrder {
     }
 
     fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.last_reinforcer = Some(now);
         self.overall.restart(now);
         self.unit.restart(now);
         self.last_now = None;
@@ -134,8 +142,15 @@ impl Schedule for SecondOrder {
     }
 
     fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.last_reinforcer = since_reinforcer.map(|since| now - since);
         self.overall.activate(now, since_reinforcer);
         self.unit.activate(now, since_reinforcer);
+    }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        self.last_reinforcer = since.map(|since| now - since);
+        self.overall.last_reinforcer(now, since);
+        self.unit.last_reinforcer(now, since);
     }
 }
 

@@ -57,6 +57,15 @@ fn step(now, event):
   step occurs, the initial draw is taken with the construction-time
   RNG state. After `reset()` the draw is reproduced exactly.
 
+## Interval origin and the duration of the reinforcer
+
+`timing` and `reinforcer_duration` work as in
+[fi.md](fi.md#interval-origin-and-the-duration-of-the-reinforcer). Without
+`reinforcer_duration` the next interval is timed from the start of the
+reinforcer. By the clock, the reinforcers fall at the cumulative sums of
+the intervals, and one interval is used up for each due time that a step
+passes over.
+
 ## Determinism
 
 Conformance fixtures pin the successive `requirement` values.

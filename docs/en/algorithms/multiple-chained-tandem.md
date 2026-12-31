@@ -58,6 +58,8 @@ first activation as on later ones: with one response per second,
 The first
 component at the start of a session is not entered by a transition, so
 there FT, VT, RT and DRO start at their first step, as they do alone.
+An FT, VT, RT, FI or VI with a reinforcer duration waits at a transition
+only for what is left of the last reinforcer.
 
 When an enclosing compound restarts the sequence at `now`
 ([protocol](../protocol.md)), the first component becomes active, every
@@ -94,10 +96,9 @@ Components take turns, each with its own S^D. The settings below decide how:
   and Igaki and Sakagami (2004) stopped both timers. `r` can differ between
   components (2 s and 6 s in Harper and McLean). The components need no
   setting, so it works for FI, VI and FR as for FT. Do not use it when the
-  times passed to `step` already leave the reinforcers out, or on a
-  `Multiple` whose completion delivers no reinforcer (a link that is not
-  the last, the unit of a second-order schedule). In nested `Multiple`
-  schedules, set it on one of them only.
+  times passed to `step` already leave the reinforcers out. A component
+  or a nested `Multiple` that has a reinforcer duration of its own does not
+  leave out the same reinforcer again.
 
 - **How often a component is presented.** `max_in_a_row = m` limits the
   random order: a component that has been presented `m` times in a row is

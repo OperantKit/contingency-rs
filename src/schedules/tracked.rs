@@ -66,4 +66,8 @@ impl Tracked {
     pub(crate) fn cancel_set_up(&mut self, now: f64) {
         self.inner.cancel_set_up(now);
     }
+
+    pub(crate) fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        self.inner.last_reinforcer(now, since);
+    }
 }

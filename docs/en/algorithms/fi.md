@@ -62,6 +62,46 @@ fn step(now, event):
 - Boundary equality: a response with `now == arm_time` reinforces
   (inclusive comparison with `TIME_TOL` slack).
 
+## Interval origin and the duration of the reinforcer
+
+`FI(interval, timing=..., reinforcer_duration=...)` sets where the next
+interval is timed from. `VI`, `FT`, `VT` and `RT` take the same two
+arguments. `RI` does not take them.
+
+| `timing` | Next interval |
+|---|---|
+| `from_reinforcer` (default) | Begins when the reinforcer ends: `arm_time = now + reinforcer_duration + interval` (Catania & Reynolds, 1968). |
+| `by_the_clock` | Is timed from the end of the preceding interval, during reinforcement too (Hearst, 1958). An opportunity that comes due while the reinforcer is presented can be taken as soon as it ends. Intervals that end while an earlier opportunity waits for a response are not queued. |
+
+**Give the duration, or pass a `now` that leaves the reinforcers out.**
+`reinforcer_duration` is 0 unless it is given, and the interval is then
+timed from the *start* of the reinforcer. With 4 s of food and neither,
+FI 10 leaves 6 s from the end of the food to the next reinforcer, and a
+reinforcer longer than the interval leaves none. Do not do both: the time
+would be left out twice.
+
+With FI 10, a 4-s reinforcer and a response every second, reinforcers come
+at 10, 24, 38, 52. Responses during the presentation are not reinforced.
+
+In a compound:
+
+- `Concurrent`, and `Interpolate` with a probe duration: only the
+  schedule's own reinforcers stop its timer.
+- `Alternative`, `Conjunctive`: the compound's reinforcer counts once,
+  whichever component delivered it.
+- `Multiple`, `Chained`, `Tandem`, `Mixed`: a component that is entered
+  waits only for what is left of the last reinforcer.
+- `Multiple` and `Mixed` with a `reinforcer_duration` of their own stop the
+  component for it. A component that has a duration as well does not leave
+  the same reinforcer out again: it waits only for what its duration is
+  longer.
+- A link of `Chained` or `Tandem`, or a unit of `SecondOrder`, that ends
+  without a reinforcer adds no reinforcer time.
+
+Hearst, E. (1958). The behavioral effects of some temporally defined
+schedules of reinforcement. *Journal of the Experimental Analysis of
+Behavior*, 1(1), 45-55. https://doi.org/10.1901/jeab.1958.1-45
+
 ## LimitedHold hook
 
 - `_arm_time` (read) — the currently armed expiry time.

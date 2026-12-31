@@ -32,7 +32,7 @@ The page must be served over http(s); browsers do not fetch `.wasm` from `file:/
 
 | Name | Type | Default | Description |
 |---|---|---|---|
-| `schedule` | object | required | `{ type: "FR", n: 5 }`, `{ type: "VI", mean: 30, n: 12, seed: 1 }`, `{ type: "CRF" }` or `{ type: "EXT" }`. For VI, `mean` is in seconds, `n` is the number of Fleshler-Hoffman intervals (default 12) and `seed` (optional) fixes their order. The next interval starts at the reinforced response, so it includes the reinforcer presentation time |
+| `schedule` | object | required | `{ type: "FR", n: 5 }`, `{ type: "VI", mean: 30, n: 12, seed: 1 }`, `{ type: "CRF" }` or `{ type: "EXT" }`. For VI, `mean` is in seconds, `n` is the number of Fleshler-Hoffman intervals (default 12) and `seed` (optional) fixes their order. The next interval starts at the reinforced response, so it includes the reinforcer presentation time: the plugin does not pass `reinforcer_duration` to the schedule |
 | `operanda` | string[] | `["main"]` | One button per operandum; the names are passed to the engine |
 | `button_html` | function | `<button class="jspsych-btn">` | `(operandum, index) => html` for one button |
 | `stimulus` | HTML string | `""` | Shown above the buttons |

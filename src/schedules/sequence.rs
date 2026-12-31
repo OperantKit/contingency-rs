@@ -204,7 +204,11 @@ impl ComponentClocks {
         self.stopped[leaving] = now - self.offsets[leaving];
         self.offsets[entering] = now - self.stopped[entering];
         if entering != leaving {
-            let since = self.last_reinforcer.map(|t| now - t);
+            // A change that takes effect late can lie before the reinforcer.
+            let since = self
+                .last_reinforcer
+                .filter(|&t| t <= now + TIME_TOL)
+                .map(|t| (now - t).max(0.0));
             components[entering].activate(self.stopped[entering], since);
         }
     }
@@ -244,6 +248,20 @@ impl ComponentClocks {
     ) {
         self.last_reinforcer = since_reinforcer.map(|since| now - since);
         component.activate(now - self.offsets[index], since_reinforcer);
+    }
+
+    /// The compound's last reinforcer came `since` before `now`. The
+    /// active component is told now; the others when they are entered
+    /// ([`Schedule::activate`]).
+    pub(crate) fn last_reinforcer(
+        &mut self,
+        index: usize,
+        component: &mut dyn Schedule,
+        now: f64,
+        since: Option<f64>,
+    ) {
+        self.last_reinforcer = since.map(|since| now - since);
+        component.last_reinforcer(now - self.offsets[index], since);
     }
 
     pub(crate) fn reset(&mut self) {
@@ -547,14 +565,14 @@ impl Multiple {
     /// components. A component then lasts its duration without the time
     /// of its reinforcers, and the next interval of a component starts
     /// when the reinforcer is over. This needs no setting in the
-    /// components, so it works for any of them. A response during the
+    /// components, so it works for any of them. A component that has a
+    /// reinforcer duration of its own ([`FI::with_timing`](super::FI::with_timing)) does not
+    /// leave out the same reinforcer twice: it waits only for what its
+    /// duration is longer. A response during the
     /// reinforcer is not passed on to the component.
     ///
     /// Do not use it when the caller already leaves the reinforcers out
-    /// of the times it passes to [`Schedule::step`], or on a schedule
-    /// whose completion delivers no reinforcer (a link of a chain that is
-    /// not the last, the unit of a second-order schedule). In nested
-    /// multiple schedules, set it on one of them only.
+    /// of the times it passes to [`Schedule::step`].
     ///
     /// Harper and McLean (1992): "Component and VI timing was suspended during
     /// reinforcement"; Igaki and Sakagami (2004) stopped both timers too.
@@ -1067,6 +1085,16 @@ impl Alternation {
             }
             // The next component starts when the reinforcer is over.
             self.clocks.deliver(clock - presented);
+            if presented > 0.0 {
+                // A component with a reinforcer duration of its own does not
+                // leave out the same reinforcer again.
+                self.clocks.last_reinforcer(
+                    index,
+                    self.components[index].as_mut(),
+                    clock,
+                    Some(presented),
+                );
+            }
             if self.component_duration.is_none() {
                 self.end_presentation(clock);
             }
@@ -1179,18 +1207,32 @@ impl Alternation {
         }
     }
 
-    pub(crate) fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        self.catch_up(now);
+    /// The last reinforcer came `since` before `now`: wait for what is left
+    /// of it. Returns `now` and `since` for the components.
+    fn wait(&mut self, now: f64, since: Option<f64>) -> (f64, Option<f64>) {
         let index = self.active_index;
-        let mut since_reinforcer = since_reinforcer;
+        let mut since = since;
         if let Some(p) = self.presentation.as_mut() {
-            let rest = since_reinforcer.map_or(0.0, |since| (p.durations[index] - since).max(0.0));
+            let rest = since.map_or(0.0, |since| (p.durations[index] - since).max(0.0));
             // A blackout that was interrupted goes on.
             let (_, dark) = p.left(now);
             p.hold(now, rest, dark);
-            since_reinforcer = since_reinforcer.map(|since| since + rest + dark);
+            since = since.map(|since| since + rest + dark);
         }
-        let clock = self.clock(now);
+        (self.clock(now), since)
+    }
+
+    pub(crate) fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        let (clock, since) = self.wait(now, since);
+        let index = self.active_index;
+        self.clocks
+            .last_reinforcer(index, self.components[index].as_mut(), clock, since);
+    }
+
+    pub(crate) fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
+        self.catch_up(now);
+        let (clock, since_reinforcer) = self.wait(now, since_reinforcer);
+        let index = self.active_index;
         self.clocks.activate(
             index,
             self.components[index].as_mut(),
@@ -1226,6 +1268,10 @@ impl Schedule for Multiple {
 
     fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
         self.alternation.activate(now, since_reinforcer);
+    }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        self.alternation.last_reinforcer(now, since);
     }
 }
 
@@ -1447,6 +1493,12 @@ impl Schedule for Chained {
                 .abandon(active, self.components[active].as_mut());
         }
     }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        let index = self.active_index;
+        self.clocks
+            .last_reinforcer(index, self.components[index].as_mut(), now, since);
+    }
 }
 
 // ---------------------------------------------------------------------
@@ -1652,6 +1704,12 @@ impl Schedule for Tandem {
             self.clocks
                 .abandon(active, self.components[active].as_mut());
         }
+    }
+
+    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
+        let index = self.active_index;
+        self.clocks
+            .last_reinforcer(index, self.components[index].as_mut(), now, since);
     }
 }
 
