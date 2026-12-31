@@ -210,7 +210,7 @@ methods in the corresponding `test_*.py` file. The conformance corpus
 | InterlockingSchedule | `InterlockingSchedule` | *(none; covered via integration)* | `InterlockingSchedule` | `schedules/interlocking.rs` (8) |
 | SecondOrder | `SecondOrder` | *(none)* | `SecondOrder` | `schedules/second_order.rs` (4) |
 | Percentile | `Percentile` | `test_percentile.py` (33) | `Percentile` | `schedules/percentile.rs` (11) |
-| Conjunctive | `Conjunctive` | `test_conjunctive.py` (19) | `Conjunctive` | `schedules/conjunctive.rs` (15) |
+| Conjunctive | `Conjunctive` | `test_conjunctive.py` (27) | `Conjunctive` | `schedules/conjunctive.rs` (29) |
 | Mixed | `Mixed` | `test_mixed.py` (22) | `Mixed` | `schedules/mixed.rs` (18) |
 | Overlay | `Overlay` | `test_overlay.py` (16) | `Overlay` | `schedules/overlay.rs` (14) |
 | Interpolate | `Interpolate` | `test_interpolate.py` (19) | `Interpolate` | `schedules/interpolate.rs` (16) |

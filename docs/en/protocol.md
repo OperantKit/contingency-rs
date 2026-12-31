@@ -122,6 +122,12 @@ its own reinforcers raise, and counts it from `now`.
 and `ResponseCost` return to their post-construction state and pass the
 call on to their components. Every other schedule is reset.
 
+`Conjunctive` keeps a component that has reinforced as satisfied and does
+not step it again until its own reinforcer, so `now` can be later than the
+step on which that component reinforced. After the reinforcer it also calls
+`activate(now, 0)` on its components, so FT, VT, RT and DRO run from the
+reinforcer and not from the next step.
+
 ### `activate(now, since_reinforcer)` (Rust)
 
 What `Multiple`, `Chained`, `Tandem` and `Mixed` call on the component

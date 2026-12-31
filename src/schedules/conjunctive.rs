@@ -1,34 +1,62 @@
 //! Conjunctive (CONJ, AND) compound schedule.
 //!
-//! A conjunctive schedule reinforces only when **both** component
-//! schedules simultaneously satisfy their individual criteria. The
-//! canonical example is `Conj(FR5, FI10)`: reinforcement occurs on a
-//! response that is both the 5th (or later) since the last
-//! reinforcement *and* emitted after the 10-second interval has
-//! elapsed.
+//! A conjunctive schedule reinforces when **both** component schedules
+//! have been satisfied since the preceding reinforcement, in either
+//! order. Ferster and Skinner (1957) give the example of a response
+//! reinforced "when at least 5 minutes have elapsed since the
+//! preceding reinforcement and after at least 300 responses";
+//! Herrnstein and Morse (1958) state it as a response reinforced after
+//! time *t* and *n* − 1 unreinforced responses; Zeiler (1976) notes
+//! that the order in which the requirements are met is irrelevant.
+//! `Conj(FR3, FI5)` with one response per second from `t = 0`
+//! reinforces at 5 s, 10 s, 15 s, ...
 //!
 //! # Binary shape
 //!
 //! `Conjunctive` is strictly binary. Compose three or more conjuncts
 //! by nesting: `Conjunctive::new(Box::new(Conjunctive::new(a, b)?), c)?`.
+//! A satisfied inner conjunctive marks its slot in the outer one, so
+//! the grouping does not change the outcome.
 //!
-//! # Event forwarding & simultaneity semantics
+//! # Event forwarding & held requirements
 //!
-//! Each `step` forwards `(now, event)` to both components so each
-//! maintains its own internal state. A conjunctive reinforcement is
-//! emitted only when both components would reinforce on the same
-//! step. In that case both start their next cycle
-//! ([`Schedule::restart`]): interval components (FI, VI, RI, with or
-//! without a limited hold), also inside a component that is itself a
-//! compound, time their next interval from the reinforcer, VR, RR, VT
-//! and RT go on with their series, a progressive ratio keeps the
-//! requirement it has reached, and every other schedule returns to
-//! its post-construction state.
+//! Each `step` forwards `(now, event)` to every component that has not
+//! yet been satisfied since the preceding reinforcement. A component
+//! that reinforces is marked satisfied and receives no further steps
+//! until the conjunctive reinforces, so a random series (VR, VI, RR,
+//! RI) advances once per reinforcer. When the last unsatisfied
+//! component is satisfied the conjunctive reinforces on that step,
+//! even a step without a response when that component is a time
+//! schedule (FT, VT, RT): Zeiler (1976) reports that when the ratio was
+//! completed first, food occurred as soon as the time elapsed. Both
+//! components then start their next cycle ([`Schedule::restart`]) at the
+//! reinforcer: FI, VI and RI, with or without a limited hold, and FT, VT,
+//! RT and DRO, also inside a component that is itself a compound, are
+//! timed from it; VR, RR, VI, VT and RT go on with their series; a
+//! progressive ratio keeps the requirement it has reached; every other
+//! schedule returns to its post-construction state. A satisfied mark is
+//! kept until the reinforcer, also for a component with a limited hold.
+//!
+//! As a component of [`crate::schedules::Multiple`] or
+//! [`crate::schedules::Mixed`], a conjunctive schedule keeps what has
+//! been satisfied until its next presentation. Those schedules refuse
+//! `at_end="finish"` and `unobtained="cancel"` for it, because it does
+//! not tell whether a reinforcer is set up.
 //!
 //! # References
 //!
 //! Ferster, C. B., & Skinner, B. F. (1957). *Schedules of
-//! reinforcement* (pp. 508-509). Appleton-Century-Crofts.
+//! reinforcement*. Appleton-Century-Crofts.
+//! https://doi.org/10.1037/10627-000
+//!
+//! Herrnstein, R. J., & Morse, W. H. (1958). A conjunctive schedule of
+//! reinforcement. *Journal of the Experimental Analysis of Behavior,
+//! 1*(1), 15-24. https://doi.org/10.1901/jeab.1958.1-15
+//!
+//! Zeiler, M. D. (1976). Conjunctive schedules of response-dependent and
+//! response-independent reinforcement. *Journal of the Experimental
+//! Analysis of Behavior, 26*(3), 505-521.
+//! https://doi.org/10.1901/jeab.1976.26-505
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -41,19 +69,60 @@ use crate::Result;
 
 /// Conjunctive (AND) compound schedule of two components.
 ///
-/// Both components are stepped on every call with the same
-/// `(now, event)`. Reinforcement is delivered only when both
-/// components would reinforce on the same step; both then start their
-/// next cycle.
+/// Each component is stepped until it is satisfied and then held as
+/// satisfied. Reinforcement is delivered on the step that satisfies
+/// the last unsatisfied component; both then start their next cycle.
 ///
 /// # References
 ///
-/// Ferster, C. B., & Skinner, B. F. (1957). *Schedules of
-/// reinforcement* (pp. 508-509). Appleton-Century-Crofts.
+/// Herrnstein, R. J., & Morse, W. H. (1958). A conjunctive schedule of
+/// reinforcement. *Journal of the Experimental Analysis of Behavior,
+/// 1*(1), 15-24. https://doi.org/10.1901/jeab.1958.1-15
 pub struct Conjunctive {
-    first: Tracked,
-    second: Tracked,
+    first: Held,
+    second: Held,
     last_now: Option<f64>,
+}
+
+/// A component together with whether it has been satisfied since the
+/// preceding reinforcement.
+struct Held {
+    component: Tracked,
+    satisfied: bool,
+}
+
+impl Held {
+    fn new(inner: Box<dyn Schedule>) -> Self {
+        Self {
+            component: Tracked::new(inner),
+            satisfied: false,
+        }
+    }
+
+    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<()> {
+        if !self.satisfied {
+            self.satisfied = self.component.step(now, event)?.reinforced;
+        }
+        Ok(())
+    }
+
+    fn reset(&mut self) {
+        self.component.reset();
+        self.satisfied = false;
+    }
+
+    fn restart(&mut self, now: f64) {
+        self.component.restart(now);
+        self.satisfied = false;
+    }
+
+    /// Start the next cycle at the reinforcer that the conjunctive
+    /// delivers at `now`: the time schedules run from it, not from the
+    /// next step.
+    fn deliver(&mut self, now: f64) {
+        self.restart(now);
+        self.component.activate(now, Some(0.0));
+    }
 }
 
 impl Conjunctive {
@@ -63,8 +132,8 @@ impl Conjunctive {
         // runtime isinstance check needed. The `Result` return type
         // mirrors other schedule constructors for API uniformity.
         Ok(Self {
-            first: Tracked::new(first),
-            second: Tracked::new(second),
+            first: Held::new(first),
+            second: Held::new(second),
             last_now: None,
         })
     }
@@ -76,12 +145,12 @@ impl Schedule for Conjunctive {
         check_event(now, event)?;
         self.last_now = Some(now);
 
-        let first_outcome = self.first.step(now, event)?;
-        let second_outcome = self.second.step(now, event)?;
+        self.first.step(now, event)?;
+        self.second.step(now, event)?;
 
-        if first_outcome.reinforced && second_outcome.reinforced {
-            self.first.restart(now);
-            self.second.restart(now);
+        if self.first.satisfied && self.second.satisfied {
+            self.first.deliver(now);
+            self.second.deliver(now);
             let mut out = Outcome {
                 reinforced: true,
                 reinforcer: Some(Reinforcer::at(now)),
@@ -107,8 +176,8 @@ impl Schedule for Conjunctive {
     }
 
     fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        self.first.activate(now, since_reinforcer);
-        self.second.activate(now, since_reinforcer);
+        self.first.component.activate(now, since_reinforcer);
+        self.second.component.activate(now, since_reinforcer);
     }
 }
 
@@ -116,7 +185,7 @@ impl Schedule for Conjunctive {
 mod tests {
     use super::*;
     use crate::errors::ContingencyError;
-    use crate::schedules::{FI, FR, FT, RI, VI};
+    use crate::schedules::{LimitedHold, FI, FR, FT, RI, RR, VI, VR};
 
     fn respond(s: &mut Conjunctive, now: f64) -> Outcome {
         let ev = ResponseEvent::new(now);
@@ -338,6 +407,286 @@ mod tests {
         let out = conj.step(0.0, None).unwrap();
         assert!(!out.reinforced);
         assert!(!out.meta.contains_key("conjunctive"));
+    }
+
+    // --- Requirements held until the reinforcer -----------------------
+
+    fn reinforced_times(conj: &mut Conjunctive, times: impl Iterator<Item = f64>) -> Vec<f64> {
+        conj.step(0.0, None).unwrap();
+        times.filter(|&t| respond(conj, t).reinforced).collect()
+    }
+
+    #[test]
+    fn fr3_fi5_one_response_per_second_reinforces_at_5s() {
+        // Herrnstein & Morse (1958, p. 15): after time t and n - 1
+        // unreinforced responses. The ratio is met at 3 s and held.
+        let mut conj = Conjunctive::new(
+            Box::new(FR::new(3).unwrap()),
+            Box::new(FI::new(5.0).unwrap()),
+        )
+        .unwrap();
+        let got = reinforced_times(&mut conj, (1..=7).map(f64::from));
+        assert_eq!(got, vec![5.0]);
+    }
+
+    #[test]
+    fn fr3_fi5_reinforces_every_5s_at_one_response_per_second() {
+        let mut conj = Conjunctive::new(
+            Box::new(FR::new(3).unwrap()),
+            Box::new(FI::new(5.0).unwrap()),
+        )
+        .unwrap();
+        let got = reinforced_times(&mut conj, (1..=60).map(f64::from));
+        let want: Vec<f64> = (1..=12).map(|k| f64::from(k) * 5.0).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn fr4_fi5_is_not_restricted_to_common_multiples() {
+        let mut conj = Conjunctive::new(
+            Box::new(FR::new(4).unwrap()),
+            Box::new(FI::new(5.0).unwrap()),
+        )
+        .unwrap();
+        let got = reinforced_times(&mut conj, (1..=20).map(f64::from));
+        assert_eq!(got, vec![5.0, 10.0, 15.0, 20.0]);
+    }
+
+    #[test]
+    fn interval_met_first_waits_for_the_ratio() {
+        // Herrnstein & Morse (1958, p. 16): fewer than n responses by t
+        // means reinforcement via the ratio component.
+        let mut conj = Conjunctive::new(
+            Box::new(FR::new(3).unwrap()),
+            Box::new(FI::new(5.0).unwrap()),
+        )
+        .unwrap();
+        let got = reinforced_times(&mut conj, [6.0, 7.0, 8.0, 9.0].into_iter());
+        assert_eq!(got, vec![8.0]);
+    }
+
+    #[test]
+    fn two_ratios_act_as_the_larger_ratio() {
+        let mut conj =
+            Conjunctive::new(Box::new(FR::new(3).unwrap()), Box::new(FR::new(5).unwrap())).unwrap();
+        let got = reinforced_times(&mut conj, (1..=30).map(f64::from));
+        let want: Vec<f64> = (1..=6).map(|k| f64::from(k) * 5.0).collect();
+        assert_eq!(got, want);
+    }
+
+    // --- a satisfied component is held, not stepped ----------------
+
+    /// Step indices (1-based) at which `s` reinforces when a response
+    /// is made on every step, `dt` apart, for `n` steps.
+    fn reinforced_steps(s: &mut dyn Schedule, n: u32, dt: f64) -> Vec<u32> {
+        (1..=n)
+            .filter(|&i| {
+                let t = f64::from(i) * dt;
+                let ev = ResponseEvent::new(t);
+                s.step(t, Some(&ev)).unwrap().reinforced
+            })
+            .collect()
+    }
+
+    fn gaps(steps: &[u32]) -> Vec<u32> {
+        let mut prev = 0;
+        steps
+            .iter()
+            .map(|&s| {
+                let g = s - prev;
+                prev = s;
+                g
+            })
+            .collect()
+    }
+
+    #[test]
+    fn satisfied_random_component_advances_its_series_once_per_reinforcer() {
+        // The k-th cycle of Conj(S, FR n) needs both the k-th requirement
+        // of S alone and n responses: its length is max(g_k, n) steps,
+        // where g_k is the k-th inter-reinforcement gap of S alone. A
+        // satisfied S stepped on (or set back to its first requirement)
+        // would use another requirement than the k-th.
+        const N: u32 = 6;
+        type Make = fn() -> Box<dyn Schedule>;
+        let cases: [(&str, Make); 4] = [
+            ("VR", || Box::new(VR::new(5.0, 6, Some(3)).unwrap())),
+            ("RR", || Box::new(RR::new(0.2, Some(3)).unwrap())),
+            ("VI", || Box::new(VI::new(2.0, 5, Some(3)).unwrap())),
+            ("RI", || Box::new(RI::new(2.0, Some(3)).unwrap())),
+        ];
+        for (name, make) in cases {
+            for swapped in [false, true] {
+                let alone = gaps(&reinforced_steps(make().as_mut(), 4000, 0.25));
+                let fr: Box<dyn Schedule> = Box::new(FR::new(u64::from(N)).unwrap());
+                let mut conj = if swapped {
+                    Conjunctive::new(fr, make()).unwrap()
+                } else {
+                    Conjunctive::new(make(), fr).unwrap()
+                };
+                let got = gaps(&reinforced_steps(&mut conj, 1000, 0.25));
+                assert!(got.len() >= 20, "{name}: only {} reinforcers", got.len());
+                let want: Vec<u32> = alone.iter().take(got.len()).map(|&g| g.max(N)).collect();
+                assert_eq!(got, want, "{name}, swapped {swapped}");
+            }
+        }
+    }
+
+    // --- an interval met first is timed from the reinforcer --------
+
+    #[test]
+    fn fi_met_first_is_timed_from_the_reinforcer() {
+        // FI 5 is met at 5 (and held), FR 2 at 6: reinforcer at 6. The
+        // next FI 5 runs from 6, not from 5 where the FI itself was met,
+        // so the response at 10 completes FR 2 but not the interval.
+        let mut conj = Conjunctive::new(
+            Box::new(FI::new(5.0).unwrap()),
+            Box::new(FR::new(2).unwrap()),
+        )
+        .unwrap();
+        let got = reinforced_times(&mut conj, [5.0, 6.0, 9.0, 10.0, 11.0].into_iter());
+        assert_eq!(got, vec![6.0, 11.0]);
+    }
+
+    #[test]
+    fn vi_met_first_draws_one_interval_and_times_it_from_the_reinforcer() {
+        // VI alone, one response every 0.25 s, gives its intervals. In
+        // the cycles where the VI is met before FR 12 (3 s), the next
+        // cycle must still use the next interval of the series, timed
+        // from the reinforcer, not a fresh draw at that reinforcer.
+        let mut alone = VI::new(4.0, 6, Some(3)).unwrap();
+        let alone_gaps = gaps(&reinforced_steps(&mut alone, 4000, 0.25));
+        let mut conj = Conjunctive::new(
+            Box::new(VI::new(4.0, 6, Some(3)).unwrap()),
+            Box::new(FR::new(12).unwrap()),
+        )
+        .unwrap();
+        let got = gaps(&reinforced_steps(&mut conj, 1000, 0.25));
+        assert!(alone_gaps.iter().take(got.len()).any(|&g| g < 12));
+        assert!(alone_gaps.iter().take(got.len()).any(|&g| g > 12));
+        let want: Vec<u32> = alone_gaps
+            .iter()
+            .take(got.len())
+            .map(|&g| g.max(12))
+            .collect();
+        assert_eq!(got, want);
+    }
+
+    // --- a time component met last reinforces without a response --
+
+    #[test]
+    fn ft_second_cycle_is_timed_from_the_reinforcer() {
+        // Steps every 0.5 s, a response on every other step (each whole
+        // second): FR 3 is met at 3 s of each cycle, FT 5 ends it at 5 s
+        // from the preceding reinforcer, on a step without a response.
+        let mut conj = Conjunctive::new(
+            Box::new(FR::new(3).unwrap()),
+            Box::new(FT::new(5.0).unwrap()),
+        )
+        .unwrap();
+        conj.step(0.0, None).unwrap();
+        let mut got = Vec::new();
+        for i in 1..=60 {
+            let t = f64::from(i) * 0.5;
+            let ev = ResponseEvent::new(t);
+            let event = (i % 2 == 0).then_some(&ev);
+            if conj.step(t, event).unwrap().reinforced {
+                got.push(t);
+            }
+        }
+        assert_eq!(got, vec![5.0, 10.0, 15.0, 20.0, 25.0, 30.0]);
+    }
+
+    #[test]
+    fn ft_met_first_is_timed_from_the_reinforcer() {
+        // FT 2 is met on the tick at 2 and held; FR 2 ends the cycle at 3.
+        // The next FT 2 runs from 3, not from 2 where the FT itself was
+        // met: FR 2 is met again at 4, and the FT at 5.
+        let mut conj = Conjunctive::new(
+            Box::new(FT::new(2.0).unwrap()),
+            Box::new(FR::new(2).unwrap()),
+        )
+        .unwrap();
+        conj.step(0.0, None).unwrap();
+        let steps = [
+            (1.0, true),
+            (2.0, false),
+            (3.0, true),
+            (3.5, true),
+            (4.0, true),
+            (4.5, false),
+            (5.0, false),
+        ];
+        let got: Vec<f64> = steps
+            .into_iter()
+            .filter(|&(t, r)| {
+                let ev = ResponseEvent::new(t);
+                conj.step(t, r.then_some(&ev)).unwrap().reinforced
+            })
+            .map(|(t, _)| t)
+            .collect();
+        assert_eq!(got, vec![3.0, 5.0]);
+    }
+
+    // --- a limited hold does not clear a satisfied mark ------------
+
+    #[test]
+    fn limited_hold_met_first_stays_satisfied_after_the_hold() {
+        // LH 0.5 on FI 2: the response at 2 meets it. The hold ends at
+        // 2.5; the mark is kept, so FR 5 completing at 5 reinforces.
+        let mut conj = Conjunctive::new(
+            Box::new(LimitedHold::new(FI::new(2.0).unwrap(), 0.5).unwrap()),
+            Box::new(FR::new(5).unwrap()),
+        )
+        .unwrap();
+        let got = reinforced_times(&mut conj, (1..=5).map(f64::from));
+        assert_eq!(got, vec![5.0]);
+    }
+
+    #[test]
+    fn time_component_met_last_reinforces_without_a_response() {
+        // Zeiler (1976, p. 506): if the ratio was completed before the
+        // FT period ended, food occurred as soon as the time elapsed.
+        let mut conj = Conjunctive::new(
+            Box::new(FR::new(3).unwrap()),
+            Box::new(FT::new(5.0).unwrap()),
+        )
+        .unwrap();
+        conj.step(0.0, None).unwrap();
+        for t in [1.0, 2.0, 3.0] {
+            assert!(!respond(&mut conj, t).reinforced);
+        }
+        assert!(!conj.step(4.0, None).unwrap().reinforced);
+        let out = conj.step(5.0, None).unwrap();
+        assert!(out.reinforced);
+        assert_eq!(out.reinforcer.as_ref().unwrap().time, 5.0);
+    }
+
+    #[test]
+    fn nesting_is_associative() {
+        let mut nested = Conjunctive::new(
+            Box::new(
+                Conjunctive::new(Box::new(FR::new(2).unwrap()), Box::new(FR::new(3).unwrap()))
+                    .unwrap(),
+            ),
+            Box::new(FR::new(5).unwrap()),
+        )
+        .unwrap();
+        let got = reinforced_times(&mut nested, (1..=30).map(f64::from));
+        let want: Vec<f64> = (1..=6).map(|k| f64::from(k) * 5.0).collect();
+        assert_eq!(got, want);
+    }
+
+    #[test]
+    fn ferster_skinner_example_fr300_fi300() {
+        let mut conj = Conjunctive::new(
+            Box::new(FR::new(300).unwrap()),
+            Box::new(FI::new(300.0).unwrap()),
+        )
+        .unwrap();
+        let got = reinforced_times(&mut conj, (1..=1500).map(f64::from));
+        let want: Vec<f64> = (1..=5).map(|k| f64::from(k) * 300.0).collect();
+        assert_eq!(got, want);
     }
 
     // --- Nested conjunctives ------------------------------------------

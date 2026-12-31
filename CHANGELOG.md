@@ -52,6 +52,7 @@
 
 ### Fixed
 
+- `Conjunctive` keeps a requirement that has been met until the reinforcer, in whichever order the two are met, as in the originals (Ferster & Skinner, 1957; Herrnstein & Morse, 1958; Zeiler, 1976): `Conj(FR 3, FI 5)` with one response per second reinforces at 5, 10, 15 s. It reinforced only when both components reinforced on the same step, and a component that was met alone started over, so most of the reinforcers were missing. A component that has been met is not stepped again before the reinforcer, so a random series advances once per reinforcer. When a time schedule (FT, VT, RT) is met last, the reinforcer comes without a response, and the next time is counted from the reinforcer. **Results of conjunctive schedules change.**
 - `Multiple` and `Mixed` with `component_duration` return a `State` error for a step at infinity instead of never returning.
 - `contingency-hil --port 0` prints the port that the system chose instead of 0.
 - **`FT` as the `incorrect` or `falseAlarm` of `MTS` / `GoNoGo` in the DSL is a timeout** (`incorrect_duration`, `miss_duration`, `false_alarm_duration` in the spec), as contingency-dsl defines it. It ran as a schedule of reinforcement and delivered reinforcers after errors. `VT` and `RT` there, and an `FT` inside another schedule (`TO`, `ResponseCost`, a second-order schedule), are a `Config` error. An `FT` as `consequence`, and one given to the engine directly, stay schedules.

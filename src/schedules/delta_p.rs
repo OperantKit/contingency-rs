@@ -33,6 +33,7 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+use crate::constants::TIME_TOL;
 use crate::helpers::py_random::PyRandom;
 
 use crate::{
@@ -245,11 +246,14 @@ impl Schedule for DeltaP {
 
     /// Go on with the draws and time the next cycle from `now`. After its
     /// own reinforcer (`reinforced`) a response on that step already
-    /// belongs to the next cycle; otherwise it earned the reinforcer.
+    /// belongs to the next cycle; otherwise it earned the reinforcer. A
+    /// [`crate::schedules::Conjunctive`] may deliver later than that step,
+    /// and the response then belongs to neither.
     fn restart(&mut self, now: f64, reinforced: bool) {
+        let held = self.last_now.is_some_and(|last| now - last > TIME_TOL);
         self.start = Some(now);
         self.cycle = 0;
-        self.responded &= reinforced;
+        self.responded &= reinforced && !held;
         self.last_now = None;
     }
 }
