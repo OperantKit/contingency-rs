@@ -227,6 +227,22 @@ struct Turn {
     changeover_punished: bool,
 }
 
+impl Turn {
+    fn begin(&mut self) {
+        self.asked = 0;
+        self.hit = None;
+        self.gated = false;
+        self.held = false;
+        self.changeover_from = None;
+        self.changeover_punished = false;
+        self.punishers.clear();
+        // It is left over only from a step that ended in an error.
+        if self.outcome.reinforced || !self.outcome.meta.is_empty() {
+            self.outcome = Outcome::empty();
+        }
+    }
+}
+
 impl core::fmt::Debug for Concurrent {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         let rule: &Choice = self.table.rule();
@@ -497,7 +513,9 @@ impl Choice {
                 turn.held = true;
             }
         }
-        turn.outcome = if turn.held { Outcome::empty() } else { out };
+        if !turn.held && (out.reinforced || !out.meta.is_empty()) {
+            turn.outcome = out;
+        }
     }
 
     /// Whether the response of this step goes to the changeover punisher
@@ -643,7 +661,7 @@ impl Choice {
 impl Choice {
     /// Before any schedule inside is stepped.
     fn begin(&mut self, at: &mut At<'_>) -> Result<()> {
-        self.turn = Turn::default();
+        self.turn.begin();
         let now = at.now;
         if at.response.is_some() {
             let known = at
@@ -694,6 +712,19 @@ impl Choice {
             return Ok(false);
         }
         Ok(true)
+    }
+
+    /// Whether no schedule inside had anything to say, and nothing is left
+    /// over from before.
+    fn nothing_happened(&self) -> bool {
+        let turn = &self.turn;
+        !turn.held
+            && !turn.outcome.reinforced
+            && turn.outcome.meta.is_empty()
+            && turn.punishers.is_empty()
+            && self.produced.is_empty()
+            && self.deferred.is_empty()
+            && turn.hit.is_none_or(|hit| self.pending[hit].is_empty())
     }
 
     /// The outcome of the step, once every schedule inside has said its own.
@@ -817,10 +848,18 @@ impl Rule for Choice {
         for place in first..at.len() {
             let response = at.response;
             let responds = self.responds(place, at)?;
-            if responds || !at.pass_asleep(place) {
-                self.turn.asked = place;
-                return Ok(Next::Ask(place, now, response.filter(|_| responds)));
+            if !responds && at.pass_asleep(place) {
+                continue;
             }
+            if let Some(out) = at.step_simple(place, responds)? {
+                self.take(place, out);
+                continue;
+            }
+            self.turn.asked = place;
+            return Ok(Next::Ask(place, now, response.filter(|_| responds)));
+        }
+        if self.nothing_happened() {
+            return Ok(Next::Say(Outcome::empty()));
         }
         let outcome = self.settle(now);
         let punisher_alone = outcome.meta.get("base_fired") == Some(&MetaValue::Bool(false));

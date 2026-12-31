@@ -1404,6 +1404,24 @@ impl At<'_> {
         asleep
     }
 
+    /// What the schedule in `place` says of this step, if it is a simple one:
+    /// those need not be asked through the table.
+    pub(crate) fn step_simple(&mut self, place: usize, responds: bool) -> Result<Option<Outcome>> {
+        let child = self.child(place);
+        let Kind::Simple(_) = self.table.rows[child as usize].kind else {
+            return Ok(None);
+        };
+        let response = self.response.filter(|_| responds);
+        if self.table.sleeps(child, self.now, response) {
+            self.table.leave_out(child, self.now, responds);
+            self.row().unused[place] = false;
+            return Ok(Some(Outcome::empty()));
+        }
+        let out = self.table.step_simple(child, self.now, response)?;
+        self.row().unused[place] = out.reinforced;
+        Ok(Some(out))
+    }
+
     /// Whether time alone does nothing to the schedule in `place` at the
     /// time of the step.
     pub(crate) fn is_idle(&self, place: usize) -> bool {
