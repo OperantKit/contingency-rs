@@ -8,5 +8,5 @@
 pub const TIME_TOL: f64 = 1e-9;
 
 /// Largest number of trials that one step of a discrete-trial schedule
-/// may pass.
+/// may pass, and of cycles that one step of `DeltaP` may end.
 pub(crate) const MAX_TRIALS_PER_STEP: u64 = 1_000_000;

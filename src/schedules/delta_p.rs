@@ -33,7 +33,7 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
-use crate::constants::TIME_TOL;
+use crate::constants::{MAX_TRIALS_PER_STEP, TIME_TOL};
 use crate::helpers::py_random::PyRandom;
 
 use crate::{
@@ -197,13 +197,28 @@ impl DeltaP {
         check_event(now, event)
     }
 
+    /// When the cycle at `index` ends. Computed from the index, not by
+    /// adding up intervals, so that rounding errors do not accumulate.
+    fn end_of(&self, index: u64, start: f64) -> f64 {
+        start + ((index + 1) as f64) * self.interval - self.tol
+    }
+
+    /// Each cycle takes a draw, so a step has to end.
+    fn check_cycles(&self, now: f64) -> Result<()> {
+        let too_many = |start| now >= self.end_of(self.cycle + MAX_TRIALS_PER_STEP, start);
+        if self.start.is_some_and(too_many) {
+            return Err(ContingencyError::State(format!(
+                "a step to {now} passes more than {MAX_TRIALS_PER_STEP} cycles of DeltaP"
+            )));
+        }
+        Ok(())
+    }
+
     /// Decide every cycle that has ended by `now`.
     fn close_cycles(&mut self, start: f64, now: f64) -> Outcome {
         let mut due: i64 = 0;
         let mut first: Option<(u64, bool)> = None;
-        // The end is computed from the cycle index, not by adding up
-        // intervals, so that rounding errors do not accumulate.
-        while now >= start + ((self.cycle + 1) as f64) * self.interval - self.tol {
+        while now >= self.end_of(self.cycle, start) {
             let probability = if self.responded { self.p_r } else { self.p_nor };
             if self.rng.random() < probability {
                 due += 1;
@@ -227,6 +242,7 @@ impl DeltaP {
 impl Schedule for DeltaP {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
         self.check(now, event)?;
+        self.check_cycles(now)?;
         let start = *self.start.get_or_insert(now);
         self.last_now = Some(now);
         let outcome = self.close_cycles(start, now);

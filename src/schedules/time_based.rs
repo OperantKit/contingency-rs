@@ -107,7 +107,7 @@ use crate::{
     constants::TIME_TOL,
     errors::ContingencyError,
     helpers::checks::{check_event, check_time},
-    helpers::fleshler_hoffman::generate_intervals,
+    helpers::fleshler_hoffman::{check_intervals, generate_intervals},
     schedule::Schedule,
     types::{Outcome, Reinforcer, ResponseEvent},
     Result,
@@ -596,7 +596,9 @@ impl VT {
     /// # Errors
     ///
     /// Returns [`ContingencyError::Config`] if `mean_interval <= 0` or
-    /// non-finite, or if `n_intervals == 0`.
+    /// non-finite, if `n_intervals == 0` or exceeds
+    /// [`N_INTERVALS_MAX`][crate::helpers::fleshler_hoffman::N_INTERVALS_MAX],
+    /// or if the intervals do not add up to a finite number.
     pub fn new(mean_interval: f64, n_intervals: usize, seed: Option<u64>) -> Result<Self> {
         if !mean_interval.is_finite() || mean_interval <= 0.0 {
             return Err(ContingencyError::Config(format!(
@@ -608,6 +610,7 @@ impl VT {
                 "VT requires n_intervals >= 1".into(),
             ));
         }
+        check_intervals("VT", mean_interval, n_intervals)?;
         let master_rng = PyRandom::from_optional_seed(seed);
         let mut this = Self {
             mean: mean_interval,

@@ -65,6 +65,8 @@ fn step(now, event):
 ## Edge cases
 
 - Same as VR plus FT's first-step anchoring and single-fire-per-step.
+  The limits of `n_intervals` and `mean_interval` are those of
+  [VI](vi.md#edge-cases).
 
 ## Interval origin and the duration of the reinforcer
 

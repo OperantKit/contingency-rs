@@ -76,7 +76,8 @@ fn reload_sequence():
 ## Edge cases
 
 - `mean <= 0` raises `Config`.
-- `n_intervals < 1` raises `Config`.
+- `n_intervals < 1` raises `Config`. So do `n_intervals` above 10,000 and
+  `mean * n_intervals` above 2^53.
 - Sub-seed domain is `[0, 2**31 - 1)`; Rust must use the same range to
   keep bit-identical output with Python's `Random`.
 

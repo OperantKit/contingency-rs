@@ -58,6 +58,12 @@ pub enum PercentileDirection {
     Below,
 }
 
+/// Largest `window` of a [`Percentile`].
+///
+/// Every response sorts a copy of the window. Windows have some tens or
+/// hundreds of responses; one of this size takes 80 KB.
+pub const WINDOW_MAX: usize = 10_000;
+
 /// Percentile-shaped schedule.
 #[derive(Debug)]
 pub struct Percentile {
@@ -77,7 +83,7 @@ impl Percentile {
     ///
     /// - `rank` outside `[0, 100]` (rank 0 is the smallest sample in the
     ///   window, rank 100 the largest)
-    /// - `window < 1`
+    /// - `window < 1` or `window > `[`WINDOW_MAX`]
     pub fn new(
         target: PercentileTarget,
         rank: u8,
@@ -92,6 +98,11 @@ impl Percentile {
         if window < 1 {
             return Err(ContingencyError::Config(format!(
                 "Percentile window must be >= 1, got {window}"
+            )));
+        }
+        if window > WINDOW_MAX {
+            return Err(ContingencyError::Config(format!(
+                "Percentile window must be <= {WINDOW_MAX}, got {window}"
             )));
         }
         Ok(Self {

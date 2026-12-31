@@ -24,6 +24,52 @@
 use crate::prelude::*;
 
 use super::py_random::PyRandom;
+use crate::errors::{ContingencyError, Result};
+
+/// Largest `n_intervals` of VI, VR and VT.
+///
+/// Series of variable schedules have some tens of values at most (Fleshler
+/// & Hoffman, 1962). While a series of this length is made it takes about
+/// 240 KB, which a microcontroller still has.
+pub const N_INTERVALS_MAX: usize = 10_000;
+
+/// Largest sum of the ratios of a VR series, 2^53: up to it `f64` has every
+/// integer.
+const RATIO_SUM_MAX: f64 = 9_007_199_254_740_992.0;
+
+fn check_n_intervals(ty: &str, n: usize) -> Result<()> {
+    if n > N_INTERVALS_MAX {
+        return Err(ContingencyError::Config(format!(
+            "{ty} requires n_intervals <= {N_INTERVALS_MAX}, got {n}"
+        )));
+    }
+    Ok(())
+}
+
+/// An error when [`generate_ratios`] cannot make the series: it is too long,
+/// or its sum, `mean * n`, is not exact.
+pub(crate) fn check_ratios(ty: &str, mean: f64, n: usize) -> Result<()> {
+    check_n_intervals(ty, n)?;
+    if mean * n as f64 > RATIO_SUM_MAX {
+        return Err(ContingencyError::Config(format!(
+            "{ty} requires mean * n_intervals <= 2^53, got mean={mean}, n_intervals={n}"
+        )));
+    }
+    Ok(())
+}
+
+/// An error when [`generate_intervals`] cannot make the series: it is too
+/// long, or its sum, `mean * n`, is not a finite number. The factor 2 is for
+/// the partial sums.
+pub(crate) fn check_intervals(ty: &str, mean: f64, n: usize) -> Result<()> {
+    check_n_intervals(ty, n)?;
+    if !(mean * n as f64 * 2.0).is_finite() {
+        return Err(ContingencyError::Config(format!(
+            "{ty} requires a smaller mean_interval, got {mean} with n_intervals={n}"
+        )));
+    }
+    Ok(())
+}
 
 fn make_rng(seed: Option<u64>) -> PyRandom {
     PyRandom::from_optional_seed(seed)

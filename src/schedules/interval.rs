@@ -86,7 +86,7 @@ use crate::prelude::*;
 use crate::constants::TIME_TOL;
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
-use crate::helpers::fleshler_hoffman::generate_intervals;
+use crate::helpers::fleshler_hoffman::{check_intervals, generate_intervals};
 use crate::helpers::py_random::PyRandom;
 use crate::schedule::{probe_on_clone, ArmableSchedule, Schedule};
 use crate::schedules::time_based::{check_passed, Timing};
@@ -432,8 +432,10 @@ impl VI {
     ///
     /// # Errors
     ///
-    /// Returns [`ContingencyError::Config`] when `mean_interval <= 0`
-    /// or `n_intervals == 0`.
+    /// Returns [`ContingencyError::Config`] when `mean_interval <= 0`,
+    /// `n_intervals == 0`, `n_intervals` exceeds
+    /// [`N_INTERVALS_MAX`][crate::helpers::fleshler_hoffman::N_INTERVALS_MAX]
+    /// or the intervals do not add up to a finite number.
     pub fn new(mean_interval: f64, n_intervals: usize, seed: Option<u64>) -> Result<Self> {
         if mean_interval.is_nan() || mean_interval <= 0.0 {
             return Err(ContingencyError::Config(format!(
@@ -445,6 +447,7 @@ impl VI {
                 "n_intervals must be >= 1, got {n_intervals}"
             )));
         }
+        check_intervals("VI", mean_interval, n_intervals)?;
         let mut master_rng = make_master_rng(seed);
         let sequence = Self::generate(mean_interval, n_intervals, &mut master_rng);
         let arm_time = sequence[0];
@@ -793,11 +796,13 @@ impl<S: ArmableSchedule> LimitedHold<S> {
         // By the clock, the next opportunity may have expired as well.
         loop {
             let arm_time = self.inner.arm_time();
-            if now <= arm_time + self.hold + TIME_TOL {
+            let expired = now > arm_time + self.hold + TIME_TOL;
+            if !expired {
                 return;
             }
             self.inner.withdraw_and_rearm(now);
-            if self.inner.arm_time() <= arm_time {
+            let later = self.inner.arm_time() > arm_time;
+            if !later {
                 return;
             }
         }

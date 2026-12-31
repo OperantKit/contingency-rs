@@ -75,7 +75,8 @@ fn reload_sequence():
 ## エッジケース
 
 - `mean <= 0` は `Config` を送出。
-- `n_intervals < 1` は `Config` を送出。
+- `n_intervals < 1` は `Config` を送出。10,000 を越える `n_intervals` と、
+  2^53 を越える `mean * n_intervals`も同じ。
 - サブシード定義域は `[0, 2**31 - 1)`。Rust は Python の `Random` と
   のビット同一出力を保つため同じ範囲を使う必要がある。
 

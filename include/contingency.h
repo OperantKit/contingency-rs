@@ -19,6 +19,23 @@
 #define TIME_TOL 1e-9
 
 /**
+ * Largest `n_intervals` of VI, VR and VT.
+ *
+ * Series of variable schedules have some tens of values at most (Fleshler
+ * & Hoffman, 1962). While a series of this length is made it takes about
+ * 240 KB, which a microcontroller still has.
+ */
+#define N_INTERVALS_MAX 10000
+
+/**
+ * Largest `window` of a [`Percentile`].
+ *
+ * Every response sorts a copy of the window. Windows have some tens or
+ * hundreds of responses; one of this size takes 80 KB.
+ */
+#define WINDOW_MAX 10000
+
+/**
  * Largest `n` and `length` a [`Lag`] accepts (`u32::MAX`).
  */
 #define LAG_MAX (uintptr_t)UINT32_MAX

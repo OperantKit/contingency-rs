@@ -66,7 +66,8 @@ fn next_interval() -> float:
 ## Edge cases
 
 - `mean_interval <= 0` raises `Config`.
-- `n_intervals < 1` raises `Config`.
+- `n_intervals < 1` raises `Config`. So do `n_intervals` above 10,000 and
+  a `mean_interval` so large that the intervals do not add up to a finite number.
 - Sub-seed domain: `rng.getrandbits(64)` — 64 random bits, passed as
   the seed to the Fleshler-Hoffman generator.
 

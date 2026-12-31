@@ -35,7 +35,7 @@ use crate::helpers::py_random::PyRandom;
 
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
-use crate::helpers::fleshler_hoffman::generate_ratios;
+use crate::helpers::fleshler_hoffman::{check_ratios, generate_ratios};
 use crate::schedule::{probe_on_clone, Schedule};
 use crate::types::{Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
@@ -175,8 +175,10 @@ impl VR {
     ///
     /// # Errors
     ///
-    /// Returns [`ContingencyError::Config`] if `mean <= 0` or
-    /// `n_intervals == 0`.
+    /// Returns [`ContingencyError::Config`] if `mean <= 0`,
+    /// `n_intervals == 0`, `n_intervals` exceeds
+    /// [`N_INTERVALS_MAX`][crate::helpers::fleshler_hoffman::N_INTERVALS_MAX]
+    /// or `mean * n_intervals` exceeds 2^53.
     pub fn new(mean: f64, n_intervals: usize, seed: Option<u64>) -> Result<Self> {
         if !mean.is_finite() || mean <= 0.0 {
             return Err(ContingencyError::Config(format!(
@@ -188,6 +190,7 @@ impl VR {
                 "VR requires n_intervals >= 1, got {n_intervals}"
             )));
         }
+        check_ratios("VR", mean, n_intervals)?;
         let rng = PyRandom::from_optional_seed(seed);
         let mut s = Self {
             mean,

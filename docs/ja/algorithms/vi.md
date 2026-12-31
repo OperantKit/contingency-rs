@@ -66,7 +66,8 @@ fn next_interval() -> float:
 ## エッジケース
 
 - `mean_interval <= 0` は `Config` を送出。
-- `n_intervals < 1` は `Config` を送出。
+- `n_intervals < 1` は `Config` を送出。10,000 を越える `n_intervals` と、
+  間隔の合計が有限の数にならないほど大きい `mean_interval`も同じ。
 - サブシード定義域: `rng.getrandbits(64)` — 64 ランダムビットを
   Fleshler-Hoffman 生成器にシードとして渡す。
 
