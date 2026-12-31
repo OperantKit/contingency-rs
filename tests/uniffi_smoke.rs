@@ -272,13 +272,15 @@ fn from_dsl_builds_concurrent_vi_vi_with_cod() {
 #[cfg(feature = "dsl")]
 #[test]
 fn from_dsl_reports_rejected_text_as_config() {
-    let deep = format!("{}FR 1{}", "(".repeat(5_000), ")".repeat(5_000));
+    let unclosed = "(".repeat(5_000);
+    let deep = format!("{unclosed}FR 1{}", ")".repeat(5_000));
+    assert!(UniffiSchedule::from_dsl(deep).is_ok());
     for bad in [
         "",
         "Conc(FR, VI)",
         "FR 0",
         "Conc(FR 1, FR 2, BO=5-s)",
-        &deep,
+        &unclosed,
     ] {
         match UniffiSchedule::from_dsl(bad.into()) {
             Ok(_) => panic!("{bad:?} should be rejected"),

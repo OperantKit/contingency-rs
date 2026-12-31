@@ -12,7 +12,7 @@ sys_includes = ["stdint.h", "stdbool.h", "stddef.h"]
 [export]
 # The C-library functions declared in `src/c_runtime.rs` are imports, not
 # part of the C API, and the limits of the DSL text are Rust constants.
-exclude = ["Schedule", "ArmableSchedule", "Outcome", "Reinforcer", "ResponseEvent", "ContingencyError", "MAX_DEPTH", "MAX_SCHEDULES", "malloc", "memalign", "free", "abort"]
+exclude = ["Schedule", "ArmableSchedule", "Outcome", "Reinforcer", "ResponseEvent", "ContingencyError", "Wake", "MAX_SCHEDULES", "malloc", "memalign", "free", "abort"]
 
 [parse]
 parse_deps = false

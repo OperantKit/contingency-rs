@@ -14,7 +14,7 @@ use contingency_dsl::ast::{Annotation, AnnotationValue, Compound, JsonValue, Sch
 use contingency_dsl::enums::Combinator;
 
 use super::reinforcer_time::{any_annotation, bare, is_reinforcer, param, stops_clock, time, Time};
-use super::{config, map_children, unrepresentable, Result};
+use super::{config, unrepresentable, visit, Result};
 
 /// What the annotation asks of one `Mult` or `Mix`.
 pub(super) struct Presentation {
@@ -29,20 +29,26 @@ pub(super) struct Presentation {
 }
 
 /// The `@components` of a program on its way to its `Mult` or `Mix`.
-pub(super) struct Components<'a> {
-    program: &'a [Annotation],
-    root: &'a ScheduleExpr,
+pub(super) struct Components {
+    program: Vec<Annotation>,
+    /// The whole schedule. The expressions being translated share its nodes.
+    root: ScheduleExpr,
     /// Read, and not yet taken by its `Mult` or `Mix`.
     pending: RefCell<Option<Presentation>>,
 }
 
-impl<'a> Components<'a> {
-    pub(super) fn new(program: &'a [Annotation], root: &'a ScheduleExpr) -> Self {
+impl Components {
+    pub(super) fn new(program: &[Annotation], root: &ScheduleExpr) -> Self {
         Self {
-            program,
-            root,
+            program: program.to_vec(),
+            root: root.clone(),
             pending: RefCell::new(None),
         }
+    }
+
+    /// [`Components::annotate`] for the annotations of the program.
+    pub(super) fn annotate_program(&self) -> Result<()> {
+        self.annotate(&self.program, &self.root)
     }
 
     /// Read the `@components` among the `annotations` of `expr`.
@@ -59,7 +65,7 @@ impl<'a> Components<'a> {
                 "@components: more than one for the same Mult or Mix",
             ));
         }
-        let presentation = read(annotation, self.program)?;
+        let presentation = read(annotation, &self.program)?;
         let target = bare(expr);
         if alternation(target).is_none() {
             match count_alternations(target)? {
@@ -87,7 +93,7 @@ impl<'a> Components<'a> {
     }
 
     fn is_whole(&self, target: &ScheduleExpr) -> bool {
-        std::ptr::eq(target, bare(self.root))
+        std::ptr::eq(target, bare(&self.root))
     }
 
     /// `at_end="finish"` keeps a component until its reinforcer is over. The
@@ -96,7 +102,7 @@ impl<'a> Components<'a> {
         let runs_on =
             |a: &Annotation| is_reinforcer(a) && param(a, "duration").is_some() && !stops_clock(a);
         let mut found = self.program.iter().any(runs_on);
-        any_annotation(self.root, &mut |a| found |= runs_on(a))?;
+        any_annotation(&self.root, &mut |a| found |= runs_on(a))?;
         if found {
             return Err(unrepresentable(
                 "@components at_end=\"finish\" with a @reinforcer(duration=) that does not stop the \
@@ -122,11 +128,8 @@ fn alternation(expr: &ScheduleExpr) -> Option<&Compound> {
 }
 
 fn count_alternations(expr: &ScheduleExpr) -> Result<usize> {
-    let mut n = usize::from(alternation(expr).is_some());
-    map_children(expr.clone(), &mut |child| {
-        n += count_alternations(&child)?;
-        Ok(child)
-    })?;
+    let mut n = 0;
+    visit(expr, &mut |e| n += usize::from(alternation(e).is_some()))?;
     Ok(n)
 }
 

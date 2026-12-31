@@ -23,6 +23,7 @@
 //! <https://doi.org/10.1901/jeab.1958.1-245>
 
 use std::cell::{Cell, RefCell};
+use std::rc::Rc;
 
 use contingency_dsl::ast::{
     Annotation, AnnotationValue, AversiveKind, CombinatorParamValue, Compound, JsonValue,
@@ -31,7 +32,8 @@ use contingency_dsl::ast::{
 use contingency_dsl::enums::{Combinator, Distribution, Domain};
 
 use super::{
-    config, entries, expr_from_json, field, map_children, object, unrepresentable, Result,
+    config, entries, expr_from_json, field, object, unrepresentable, visit, Call, Result,
+    Trampoline,
 };
 
 /// A time as written: the value and its unit.
@@ -58,15 +60,31 @@ impl Clock {
 
 /// What is around the expression being translated.
 pub(super) struct Clocks {
-    /// The annotations, the outermost first.
-    path: RefCell<Path>,
+    /// The nearest reinforcers around what is being translated, the
+    /// innermost last.
+    path: RefCell<Vec<Nearest>>,
     /// Whether a `Mult` or `Mix` stops the whole expression.
     stopped: Cell<bool>,
     /// Whether a `@reinforcer` of the program asks anything of the clock.
     asked: bool,
 }
 
-type Path = Vec<Vec<Annotation>>;
+/// The `@reinforcer`s written on the nearest expression that has any.
+type Nearest = Rc<[Annotation]>;
+
+/// The nearest with `annotations` inside `around`.
+fn inside(around: &Nearest, annotations: &[Annotation]) -> Nearest {
+    let found: Vec<Annotation> = annotations
+        .iter()
+        .filter(|a| is_reinforcer(a))
+        .cloned()
+        .collect();
+    if found.is_empty() {
+        Rc::clone(around)
+    } else {
+        found.into()
+    }
+}
 
 impl Clocks {
     /// For the translation of `root`, the whole schedule of a program.
@@ -77,40 +95,44 @@ impl Clocks {
     pub(super) fn new(program: &[Annotation], root: &ScheduleExpr) -> Result<Self> {
         let mut asked = program.iter().any(asks);
         any_annotation(root, &mut |a| asked |= asks(a))?;
-        let path = vec![program.to_vec()];
+        let nothing: Nearest = Rc::new([]);
+        let around = inside(&nothing, program);
         if asked {
-            check(root, &path, false)?;
+            let calls = Trampoline::default();
+            let around = Rc::clone(&around);
+            calls.run(check(calls.clone(), root.clone(), around, false))?;
         }
         Ok(Self {
-            path: RefCell::new(path),
+            path: RefCell::new(vec![around]),
             stopped: Cell::new(false),
             asked,
         })
     }
 
-    /// Translate what the `annotations` are around.
-    pub(super) fn under<T>(
-        &self,
-        annotations: &[Annotation],
-        translate: impl FnOnce() -> Result<T>,
-    ) -> Result<T> {
-        self.path.borrow_mut().push(annotations.to_vec());
-        let out = translate();
-        self.path.borrow_mut().pop();
-        out
+    fn nearest(&self) -> Nearest {
+        let path = self.path.borrow();
+        path.last().map_or_else(|| Rc::new([]), Rc::clone)
     }
 
-    /// Translate the components of a `Mult` or `Mix`. Gives how long it stops
-    /// after a reinforcer of each component too, if it does.
-    pub(super) fn stopped_by<T>(
-        &self,
-        alternation: &Compound,
-        translate: impl FnOnce() -> Result<T>,
-    ) -> Result<(T, Option<Vec<Time>>)> {
+    /// What is translated until [`Clocks::leave`] stands inside
+    /// `annotations`.
+    pub(super) fn enter(&self, annotations: &[Annotation]) {
+        let nearest = inside(&self.nearest(), annotations);
+        self.path.borrow_mut().push(nearest);
+    }
+
+    pub(super) fn leave(&self) {
+        self.path.borrow_mut().pop();
+    }
+
+    /// The components of a `Mult` or `Mix` are translated next. Gives how
+    /// long it stops after a reinforcer of each component, if it does, and
+    /// what to pass to [`Clocks::set_stopped`] after them.
+    pub(super) fn stop(&self, alternation: &Compound) -> Result<(bool, Option<Vec<Time>>)> {
         let outer = self.stopped.get();
         let mut durations = None;
         if self.asked && !outer {
-            let clocks = component_clocks(alternation, &self.path.borrow())?;
+            let clocks = component_clocks(alternation, &self.nearest())?;
             if clocks.iter().any(stops) {
                 durations = Some(
                     clocks
@@ -121,9 +143,15 @@ impl Clocks {
             }
         }
         self.stopped.set(outer || durations.is_some());
-        let out = translate();
-        self.stopped.set(outer);
-        Ok((out?, durations))
+        Ok((outer, durations))
+    }
+
+    pub(super) fn is_stopped(&self) -> bool {
+        self.stopped.get()
+    }
+
+    pub(super) fn set_stopped(&self, stopped: bool) {
+        self.stopped.set(stopped);
     }
 
     /// What the interval or time schedule being translated is told of its
@@ -132,7 +160,7 @@ impl Clocks {
         if !self.asked {
             return Ok(Clock::default());
         }
-        let clock = clock(&self.path.borrow())?;
+        let clock = clock(&self.nearest())?;
         if self.stopped.get() && !clock.by_the_clock {
             return Ok(Clock::default());
         }
@@ -151,18 +179,19 @@ fn stops(clock: &Clock) -> bool {
 
 /// `expr` without the annotations around it.
 pub(super) fn bare(expr: &ScheduleExpr) -> &ScheduleExpr {
-    match expr {
-        ScheduleExpr::Annotated(a) => bare(&a.expr),
-        other => other,
-    }
-}
-
-/// `path` and the annotations around `expr`.
-fn path_to(path: &[Vec<Annotation>], expr: &ScheduleExpr) -> Path {
-    let mut out = path.to_vec();
     let mut at = expr;
     while let ScheduleExpr::Annotated(a) = at {
-        out.push(a.annotations.clone());
+        at = &a.expr;
+    }
+    at
+}
+
+/// The nearest `@reinforcer`s of what is inside the annotations of `expr`.
+fn inside_of(around: &Nearest, expr: &ScheduleExpr) -> Nearest {
+    let mut out = Rc::clone(around);
+    let mut at = expr;
+    while let ScheduleExpr::Annotated(a) = at {
+        out = inside(&out, &a.annotations);
         at = &a.expr;
     }
     out
@@ -170,14 +199,11 @@ fn path_to(path: &[Vec<Annotation>], expr: &ScheduleExpr) -> Path {
 
 /// Call `f` with every annotation on and inside `expr`.
 pub(super) fn any_annotation(expr: &ScheduleExpr, f: &mut dyn FnMut(&Annotation)) -> Result<()> {
-    if let ScheduleExpr::Annotated(a) = expr {
-        a.annotations.iter().for_each(&mut *f);
-    }
-    map_children(expr.clone(), &mut |child| {
-        any_annotation(&child, f)?;
-        Ok(child)
-    })?;
-    Ok(())
+    visit(expr, &mut |e| {
+        if let ScheduleExpr::Annotated(a) = e {
+            a.annotations.iter().for_each(&mut *f);
+        }
+    })
 }
 
 fn is_extinction(expr: &ScheduleExpr) -> bool {
@@ -229,35 +255,22 @@ pub(super) fn time(value: &AnnotationValue) -> Option<Time> {
     }
 }
 
-/// The nearest `@reinforcer` of `path` (the outermost first), when it says
-/// anything of the clock.
-fn nearest(path: &[Vec<Annotation>]) -> Result<Option<&Annotation>> {
-    let level = path
-        .iter()
-        .rev()
-        .map(|level| {
-            level
-                .iter()
-                .filter(|a| is_reinforcer(a))
-                .collect::<Vec<_>>()
-        })
-        .find(|level| !level.is_empty())
-        .unwrap_or_default();
-    if level.len() > 1 {
+/// The one of `nearest`, when it says anything of the clock.
+fn only(nearest: &Nearest) -> Result<Option<&Annotation>> {
+    if nearest.len() > 1 {
         return Err(unrepresentable(
             "clock_resume with more than one @reinforcer: which one a schedule delivers is not \
              known",
         ));
     }
-    Ok(level
+    Ok(nearest
         .first()
-        .copied()
         .filter(|a| param(a, "clock_resume").is_some()))
 }
 
-/// What the nearest `@reinforcer` of `path` asks of the clock.
-fn clock(path: &[Vec<Annotation>]) -> Result<Clock> {
-    let Some(annotation) = nearest(path)? else {
+/// What the nearest `@reinforcer` asks of the clock.
+fn clock(around: &Nearest) -> Result<Clock> {
+    let Some(annotation) = only(around)? else {
         return Err(config(
             "clock_resume on the reinforcer of some components only: write clock_resume for each",
         ));
@@ -298,12 +311,12 @@ fn clock(path: &[Vec<Annotation>]) -> Result<Clock> {
 }
 
 /// What the `@reinforcer` of each component of a `Mult` or `Mix` asks.
-fn component_clocks(alternation: &Compound, path: &[Vec<Annotation>]) -> Result<Vec<Clock>> {
+fn component_clocks(alternation: &Compound, around: &Nearest) -> Result<Vec<Clock>> {
     alternation
         .components
         .iter()
         .map(|component| {
-            let around = path_to(path, component);
+            let around = inside_of(around, component);
             let component = bare(component);
             let mut deeper = false;
             any_annotation(component, &mut |a| {
@@ -317,7 +330,7 @@ fn component_clocks(alternation: &Compound, path: &[Vec<Annotation>]) -> Result<
                 ));
             }
             // Extinction delivers nothing.
-            if is_extinction(component) && nearest(&around)?.is_none() {
+            if is_extinction(component) && only(&around)?.is_none() {
                 return Ok(Clock::default());
             }
             clock(&around)
@@ -333,10 +346,10 @@ fn component_clocks(alternation: &Compound, path: &[Vec<Annotation>]) -> Result<
 /// `@reinforcer` asks, or `None` when that says nothing of the clock.
 type Said = Vec<Option<Clock>>;
 
-fn said(path: &[Vec<Annotation>]) -> Result<Said> {
-    Ok(vec![match nearest(path)? {
+fn said(around: &Nearest) -> Result<Said> {
+    Ok(vec![match only(around)? {
         None => None,
-        Some(_) => Some(clock(path)?),
+        Some(_) => Some(clock(around)?),
     }])
 }
 
@@ -368,61 +381,59 @@ fn refuse(what: &str, said: &Said, stopped: bool) -> Result<()> {
 /// about their reinforcer, and whether one of them keeps time.
 ///
 /// `stopped`: a `Mult` or `Mix` stops the whole of `expr`.
-fn check(expr: &ScheduleExpr, path: &[Vec<Annotation>], stopped: bool) -> Result<(Said, bool)> {
-    let path = &path_to(path, expr);
-    // The parts of a schedule that delivers one reinforcer.
-    let agree = |parts: &[ScheduleExpr]| -> Result<(Said, bool)> {
-        let (all, timed) = check_each(parts, path, stopped)?;
-        if timed && !stopped && all.len() > 1 {
-            return Err(unrepresentable(
-                "@reinforcer(clock_resume=) that differs between the parts of a schedule with one \
-                 reinforcer: write it on the whole",
-            ));
-        }
-        Ok((all, timed))
+async fn check(
+    calls: Trampoline,
+    expr: ScheduleExpr,
+    around: Nearest,
+    stopped: bool,
+) -> Result<(Said, bool)> {
+    let around = &inside_of(&around, &expr);
+    let parts = Parts {
+        calls,
+        around: Rc::clone(around),
+        stopped,
     };
-    let one = |inner: &ScheduleExpr| agree(std::slice::from_ref(inner));
     let timed = |what: &str| {
-        let said = said(path)?;
+        let said = said(around)?;
         refuse(what, &said, stopped)?;
         Ok((said, true))
     };
-    match bare(expr) {
+    match bare(&expr) {
         ScheduleExpr::Special(s) if s.kind == SpecialKind::Ext => Ok((Said::new(), false)),
-        ScheduleExpr::Special(_) => Ok((said(path)?, false)),
+        ScheduleExpr::Special(_) => Ok((said(around)?, false)),
         ScheduleExpr::Atomic(a) => match (a.schedule_type.distribution, a.schedule_type.domain) {
-            (_, Domain::Ratio) => Ok((said(path)?, false)),
+            (_, Domain::Ratio) => Ok((said(around)?, false)),
             (Distribution::Random, Domain::Interval) => timed("RI"),
-            _ => Ok((said(path)?, true)),
+            _ => Ok((said(around)?, true)),
         },
         ScheduleExpr::Compound(c) => match c.combinator {
             Combinator::Mult | Combinator::Mix if !stopped => {
-                let clocks = component_clocks(c, path)?;
-                check_each(&c.components, path, clocks.iter().any(stops))?;
+                let clocks = component_clocks(c, around)?;
+                parts.each(&c.components, clocks.iter().any(stops)).await?;
                 let mut all = Said::new();
                 join(&mut all, clocks.into_iter().map(Some).collect());
                 Ok((all, true))
             }
             Combinator::Conc => {
-                check_punishers(&punishers(c)?, path, stopped)?;
-                check_each(&c.components, path, stopped)
+                parts.punishers(&punishers(c)?).await?;
+                parts.each(&c.components, stopped).await
             }
             Combinator::Overlay => {
                 let (base, punisher) = c.components.split_at(c.components.len().min(1));
-                check_punishers(punisher, path, stopped)?;
-                agree(base)
+                parts.punishers(punisher).await?;
+                parts.agree(base).await
             }
             Combinator::Interpolate | Combinator::Interp => {
-                let out = agree(&c.components)?;
+                let out = parts.agree(&c.components).await?;
                 refuse("Interpolate", &out.0, stopped)?;
                 Ok(out)
             }
-            _ => agree(&c.components),
+            _ => parts.agree(&c.components).await,
         },
-        ScheduleExpr::LimitedHold(w) => one(&w.inner),
-        ScheduleExpr::ResponseCostWrapped(w) => one(&w.inner),
+        ScheduleExpr::LimitedHold(w) => parts.one(&w.inner).await,
+        ScheduleExpr::ResponseCostWrapped(w) => parts.one(&w.inner).await,
         ScheduleExpr::TimeoutWrapped(w) => {
-            let out = one(&w.inner)?;
+            let out = parts.one(&w.inner).await?;
             refuse("a timeout", &out.0, stopped)?;
             Ok(out)
         }
@@ -435,14 +446,14 @@ fn check(expr: &ScheduleExpr, path: &[Vec<Annotation>], stopped: bool) -> Result
                     SecondOrderSlot::Ref(_) => None,
                 })
                 .collect();
-            agree(&slots)
+            parts.agree(&slots).await
         }
         ScheduleExpr::Modifier(m) => match (m.kind, &m.inner) {
-            (ModifierKind::Repeat, Some(inner)) => one(inner),
-            (ModifierKind::Pr | ModifierKind::Lag, _) => Ok((said(path)?, false)),
+            (ModifierKind::Repeat, Some(inner)) => parts.one(inner).await,
+            (ModifierKind::Pr | ModifierKind::Lag, _) => Ok((said(around)?, false)),
             (kind, _) => timed(kind.as_str()),
         },
-        ScheduleExpr::AdjustingSchedule(a) if a.adj_target == "ratio" => Ok((said(path)?, false)),
+        ScheduleExpr::AdjustingSchedule(a) if a.adj_target == "ratio" => Ok((said(around)?, false)),
         ScheduleExpr::AdjustingSchedule(_) => timed("Adj"),
         ScheduleExpr::InterlockingSchedule(_) => timed("Interlock"),
         ScheduleExpr::AversiveSchedule(a) => timed(match a.kind {
@@ -456,33 +467,56 @@ fn check(expr: &ScheduleExpr, path: &[Vec<Annotation>], stopped: bool) -> Result
     }
 }
 
-fn check_each(
-    parts: &[ScheduleExpr],
-    path: &[Vec<Annotation>],
+/// Checks what is inside a schedule.
+struct Parts {
+    calls: Trampoline,
+    around: Nearest,
     stopped: bool,
-) -> Result<(Said, bool)> {
-    let (mut all, mut timed) = (Said::new(), false);
-    for part in parts {
-        let (said, keeps_time) = check(part, path, stopped)?;
-        join(&mut all, said);
-        timed |= keeps_time;
-    }
-    Ok((all, timed))
 }
 
-/// The clock of a punisher runs on during a reinforcer.
-fn check_punishers(
-    punishers: &[ScheduleExpr],
-    path: &[Vec<Annotation>],
-    stopped: bool,
-) -> Result<()> {
-    for punisher in punishers {
-        let (said, timed) = check(punisher, path, false)?;
-        if timed {
-            refuse("a baseline whose punisher keeps time", &said, stopped)?;
-        }
+impl Parts {
+    async fn check(&self, part: &ScheduleExpr, stopped: bool) -> Result<(Said, bool)> {
+        let around = Rc::clone(&self.around);
+        let call: Call<_> = Box::pin(check(self.calls.clone(), part.clone(), around, stopped));
+        self.calls.enter(call).await
     }
-    Ok(())
+
+    async fn each(&self, parts: &[ScheduleExpr], stopped: bool) -> Result<(Said, bool)> {
+        let (mut all, mut timed) = (Said::new(), false);
+        for part in parts {
+            let (said, keeps_time) = self.check(part, stopped).await?;
+            join(&mut all, said);
+            timed |= keeps_time;
+        }
+        Ok((all, timed))
+    }
+
+    /// The parts of a schedule that delivers one reinforcer.
+    async fn agree(&self, parts: &[ScheduleExpr]) -> Result<(Said, bool)> {
+        let (all, timed) = self.each(parts, self.stopped).await?;
+        if timed && !self.stopped && all.len() > 1 {
+            return Err(unrepresentable(
+                "@reinforcer(clock_resume=) that differs between the parts of a schedule with one \
+                 reinforcer: write it on the whole",
+            ));
+        }
+        Ok((all, timed))
+    }
+
+    async fn one(&self, inner: &ScheduleExpr) -> Result<(Said, bool)> {
+        self.agree(std::slice::from_ref(inner)).await
+    }
+
+    /// The clock of a punisher runs on during a reinforcer.
+    async fn punishers(&self, punishers: &[ScheduleExpr]) -> Result<()> {
+        for punisher in punishers {
+            let (said, timed) = self.check(punisher, false).await?;
+            if timed {
+                refuse("a baseline whose punisher keeps time", &said, self.stopped)?;
+            }
+        }
+        Ok(())
+    }
 }
 
 /// The schedules of the `PUNISH` of a `Conc`.

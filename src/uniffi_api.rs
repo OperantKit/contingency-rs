@@ -261,7 +261,7 @@ impl UniffiSchedule {
     /// specs are both reported as `Config` errors.
     #[uniffi::constructor]
     pub fn from_spec(spec_json: String) -> Result<Arc<Self>, UniffiContingencyError> {
-        let value: serde_json::Value = serde_json::from_str(&spec_json)
+        let value = crate::json::read(&spec_json)
             .map_err(|e| UniffiContingencyError::Config(format!("from_spec: invalid JSON: {e}")))?;
         let inner = crate::spec::from_spec(&value)?;
         Ok(Arc::new(Self {

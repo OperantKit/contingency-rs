@@ -89,7 +89,8 @@ def test_from_spec_concurrent_routes_by_operandum() -> None:
     )
     assert not s.step(1.0, cc.ResponseEvent(1.0, "right")).reinforced
     out = s.step(2.0, cc.ResponseEvent(2.0, "left"))
-    assert out == cc.Outcome(True, cc.Reinforcer(2.0))
+    assert out.reinforcer == cc.Reinforcer(2.0)
+    assert out.meta == {"operandum": "left"}
 
 
 @pytest.mark.parametrize(
@@ -104,6 +105,29 @@ def test_from_spec_concurrent_routes_by_operandum() -> None:
 )
 def test_from_spec_rejects_bad_spec_with_value_error(spec: Any) -> None:
     with pytest.raises(ValueError):
+        cc.from_spec(spec)
+
+
+@pytest.mark.parametrize("as_text", [False, True])
+def test_from_spec_nests_deeper_than_the_recursion_limit(as_text: bool) -> None:
+    depth = 5_000
+    spec: Any = {"type": "FR", "params": {"n": 1}}
+    text = json.dumps(spec)
+    for _ in range(depth):
+        spec = {"type": "Tandem", "params": {"components": (spec, {"type": "CRF"})}}
+    if as_text:
+        before = '{"type":"Tandem","params":{"components":['
+        spec = before * depth + text + ',{"type":"CRF"}]}}' * depth
+    s = cc.from_spec(spec)
+    got = [s.step(float(t), cc.ResponseEvent(float(t))).reinforced for t in range(1, 21)]
+    assert got == [False] * 20
+
+
+def test_from_spec_names_what_a_deep_spec_cannot_hold() -> None:
+    spec: Any = {"type": "FR", "params": {"n": object()}}
+    for _ in range(5_000):
+        spec = {"type": "Timeout", "params": {"inner": spec, "duration": 1.0}}
+    with pytest.raises(ValueError, match="not JSON-serialisable"):
         cc.from_spec(spec)
 
 
@@ -139,13 +163,19 @@ def test_from_dsl_builds_concurrent_vi_vi_with_cod() -> None:
         "",
         "Conc(FR, VI)",
         "FR 0",
-        "Mult(FR 1, FR 2, BO=5-s)",
-        "(" * 5000 + "FR 1" + ")" * 5000,
+        "Conc(FR 1, FR 2, BO=5-s)",
+        "(" * 5000,
     ],
 )
 def test_from_dsl_rejects_text_with_value_error(source: str) -> None:
     with pytest.raises(ValueError):
         cc.from_dsl(source)
+
+
+@needs_dsl
+def test_from_dsl_nests_deeply() -> None:
+    s = cc.from_dsl("Alt(FR 9, " * 5000 + "FR 1" + ")" * 5000)
+    assert s.step(1.0, cc.ResponseEvent(1.0)).reinforced
 
 
 def test_spec_types_lists_every_type() -> None:

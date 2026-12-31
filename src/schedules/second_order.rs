@@ -30,10 +30,11 @@ use crate::prelude::*;
 
 use alloc::collections::BTreeMap;
 
-use crate::helpers::checks::{check_event, check_time};
-use crate::schedule::Schedule;
-use crate::schedules::tracked::Tracked;
-use crate::types::{MetaValue, Outcome, ResponseEvent};
+use crate::schedule::{Schedule, Wake};
+use crate::schedules::table::{
+    as_any, schedule_by_table, At, Inside, Labels, Missed, Next, Note, Response, Rule, Table, Takes,
+};
+use crate::types::{MetaValue, Outcome};
 use crate::Result;
 
 /// Operandum tag for the internally-synthesised unit-completion event.
@@ -41,19 +42,24 @@ pub const UNIT_COMPLETION_OPERANDUM: &str = "__unit_completion__";
 
 /// Nested second-order schedule `overall(unit)`.
 pub struct SecondOrder {
-    overall: Tracked,
-    unit: Tracked,
-    last_now: Option<f64>,
+    table: Table,
+}
+
+/// Places: the overall schedule, the unit.
+struct Units {
     /// When this schedule (or a compound around it) last delivered.
     last_reinforcer: Option<f64>,
     unit_completions: u64,
+    /// The unit was completed at the step in progress.
+    completed: bool,
 }
 
 impl core::fmt::Debug for SecondOrder {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let rule: &Units = self.table.rule();
         f.debug_struct("SecondOrder")
-            .field("last_now", &self.last_now)
-            .field("unit_completions", &self.unit_completions)
+            .field("last_now", &self.table.last_now())
+            .field("unit_completions", &rule.unit_completions)
             .finish()
     }
 }
@@ -61,64 +67,110 @@ impl core::fmt::Debug for SecondOrder {
 impl SecondOrder {
     /// Construct a second-order schedule.
     pub fn new(overall: Box<dyn Schedule>, unit: Box<dyn Schedule>) -> Self {
-        Self {
-            overall: Tracked::new(overall),
-            unit: Tracked::new(unit),
-            last_now: None,
+        let rule = Units {
             last_reinforcer: None,
             unit_completions: 0,
+            completed: false,
+        };
+        Self {
+            table: Table::new(rule, vec![Some(overall), Some(unit)]),
         }
     }
 
     /// Cumulative unit completions since construction or last reset.
     pub fn unit_completions(&self) -> u64 {
-        self.unit_completions
+        self.table.rule::<Units>().unit_completions
     }
 }
 
-impl Schedule for SecondOrder {
-    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
-        self.last_now = Some(now);
+schedule_by_table!(SecondOrder);
 
-        let unit_outcome = self.unit.step(now, event)?;
-
-        let synth_event: Option<ResponseEvent> = if unit_outcome.reinforced {
-            self.unit.restart(now);
-            self.unit_completions += 1;
-            Some(ResponseEvent::on(UNIT_COMPLETION_OPERANDUM, now))
-        } else {
-            None
-        };
-
-        let overall_outcome = self.overall.step(now, synth_event.as_ref())?;
-
-        if overall_outcome.reinforced {
-            self.last_reinforcer = Some(now);
-            if !unit_outcome.reinforced {
-                // Time brought it, in the middle of a unit.
-                self.unit.other_reinforcer();
-                self.unit.last_reinforcer(now, Some(0.0));
+impl Rule for Units {
+    fn step(&mut self, place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
+        let now = at.now;
+        let overall = match (place, said) {
+            (1, Some(unit)) => {
+                self.completed = unit.reinforced;
+                if self.completed {
+                    at.restart(1, now, 1);
+                    at.tell_later()?;
+                    self.unit_completions += 1;
+                }
+                return Ok(Next::Ask(0, now, self.completed.then_some(Response::Unit)));
             }
-            let mut meta = overall_outcome.meta;
-            meta.insert("second_order".to_string(), MetaValue::Bool(true));
-            return Ok(Outcome {
-                reinforced: true,
-                reinforcer: overall_outcome.reinforcer,
-                meta,
-            });
+            (_, Some(overall)) => overall,
+            _ => return Ok(at.ask(1)),
+        };
+        if overall.reinforced {
+            self.last_reinforcer = Some(now);
+            if !self.completed {
+                // Time brought it, in the middle of a unit.
+                at.say(1, Note::OtherReinforcer);
+                at.say(1, Note::LastReinforcer(now, Some(0.0)));
+                at.tell_later()?;
+            }
+            return Ok(Next::Say(
+                overall.with_meta("second_order", MetaValue::Bool(true)),
+            ));
         }
+        if self.completed {
+            let since = self.last_reinforcer.map(|t| now - t);
+            at.say(1, Note::LastReinforcer(now, since));
+            at.tell_later()?;
+            return Ok(Next::Say(
+                Outcome::empty().with_meta("unit_completed", MetaValue::Bool(true)),
+            ));
+        }
+        Ok(Next::Say(Outcome::empty()))
+    }
 
-        if unit_outcome.reinforced {
-            self.unit
-                .last_reinforcer(now, self.last_reinforcer.map(|t| now - t));
-            let mut out = Outcome::empty();
-            out.meta
-                .insert("unit_completed".to_string(), MetaValue::Bool(true));
-            return Ok(out);
+    fn told(&mut self, note: Note, at: &mut At<'_>) {
+        match note {
+            Note::Reset => {
+                self.last_reinforcer = None;
+                self.unit_completions = 0;
+            }
+            Note::Restart { now, .. } => {
+                self.last_reinforcer = Some(now);
+                self.unit_completions = 0;
+            }
+            Note::Activate(now, since) | Note::LastReinforcer(now, since) => {
+                self.last_reinforcer = since.map(|since| now - since);
+            }
+            Note::CancelSetUp(_) => return,
+            _ => {}
         }
-        Ok(Outcome::empty())
+        at.pass_on(note);
+    }
+
+    fn wake(&self, _now: f64, inside: &Inside<'_>) -> Wake {
+        // A response reaches the overall schedule only through the unit.
+        let (overall, unit) = (inside.wake(0), inside.wake(1));
+        Wake {
+            time: overall.time.min(unit.time),
+            ..unit
+        }
+    }
+
+    fn takes(&self, inside: &Inside<'_>) -> Takes {
+        inside.takes(1)
+    }
+
+    fn missed(&mut self, place: usize, missed: Missed) -> Option<Missed> {
+        Some(if place == 0 {
+            missed.only(None)
+        } else {
+            missed
+        })
+    }
+
+    fn quiet(
+        &self,
+        _now: f64,
+        _operandum: Option<&str>,
+        _labels: &mut Labels,
+    ) -> Option<(usize, f64)> {
+        None
     }
 
     fn state(&self) -> BTreeMap<String, MetaValue> {
@@ -130,59 +182,14 @@ impl Schedule for SecondOrder {
         state
     }
 
-    fn reset(&mut self) {
-        self.last_reinforcer = None;
-        self.overall.reset();
-        self.unit.reset();
-        self.last_now = None;
-        self.unit_completions = 0;
-    }
-
-    fn restart(&mut self, now: f64, _reinforced: bool) {
-        self.last_reinforcer = Some(now);
-        self.overall.restart(now);
-        self.unit.restart(now);
-        self.last_now = None;
-        self.unit_completions = 0;
-    }
-
-    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        self.last_reinforcer = since_reinforcer.map(|since| now - since);
-        self.overall.activate(now, since_reinforcer);
-        self.unit.activate(now, since_reinforcer);
-    }
-
-    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
-        self.last_reinforcer = since.map(|since| now - since);
-        self.overall.last_reinforcer(now, since);
-        self.unit.last_reinforcer(now, since);
-    }
-
-    fn leave(&mut self, now: f64) {
-        self.overall.leave(now);
-        self.unit.leave(now);
-    }
-
-    fn pass_over(&mut self, now: f64) -> Result<()> {
-        self.overall.pass_over(now)?;
-        self.unit.pass_over(now)
-    }
-
-    fn other_reinforcer(&mut self) {
-        self.overall.other_reinforcer();
-        self.unit.other_reinforcer();
-    }
-
-    fn start_over(&mut self) {
-        self.overall.start_over();
-        self.unit.start_over();
-    }
+    as_any!();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::schedules::FR;
+    use crate::types::ResponseEvent;
 
     fn respond<S: Schedule>(s: &mut S, now: f64) -> Outcome {
         let ev = ResponseEvent::new(now);

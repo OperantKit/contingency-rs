@@ -291,7 +291,7 @@ dependencies = [
 [[package]]
 name = "contingency-dsl"
 version = "0.1.0"
-source = "git+https://github.com/OperantKit/contingency-dsl-rs?rev=5e8e4d237c42ba9461c4b6a02c93d8b4fc9063bc#5e8e4d237c42ba9461c4b6a02c93d8b4fc9063bc"
+source = "git+https://github.com/OperantKit/contingency-dsl-rs?rev=fd3e9a079a8f2aa138db5f808ba86b3413bf0ca1#fd3e9a079a8f2aa138db5f808ba86b3413bf0ca1"
 
 [[package]]
 name = "core-foundation"

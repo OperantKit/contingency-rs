@@ -300,8 +300,27 @@ fn from_dsl_builds_concurrent_vi_vi_with_cod() {
 
 #[cfg(feature = "dsl")]
 #[test]
+fn from_dsl_and_from_spec_nest_deeply() {
+    let n = 5_000;
+    let dsl = format!("{}FR 1{}", "Alt(FR 9, ".repeat(n), ")".repeat(n));
+    let spec = format!(
+        "{}{{\"type\":\"CRF\"}}{}",
+        "{\"type\":\"Timeout\",\"params\":{\"duration\":1,\"inner\":".repeat(n),
+        "}}".repeat(n)
+    );
+    let (dsl, spec) = (CString::new(dsl).unwrap(), CString::new(spec).unwrap());
+    // SAFETY: valid NUL-terminated strings.
+    for handle in unsafe { [opk_from_dsl(dsl.as_ptr()), opk_from_spec(spec.as_ptr())] } {
+        assert!(!handle.is_null());
+        // SAFETY: live handle, freed once.
+        unsafe { opk_schedule_free(handle) };
+    }
+}
+
+#[cfg(feature = "dsl")]
+#[test]
 fn from_dsl_reports_rejected_text() {
-    let deep = format!("{}FR 1{}", "(".repeat(5_000), ")".repeat(5_000));
+    let unclosed = "(".repeat(5_000);
     for bad in [
         "",
         "Conc(FR, VI)",
@@ -309,7 +328,7 @@ fn from_dsl_reports_rejected_text() {
         "Conc(FR 1, FR 2, BO=5-s)",
         // The parser panics on this one.
         "Compound(cs_list=[tone, light], mode=",
-        &deep,
+        &unclosed,
     ] {
         opk_clear_last_error();
         let source = CString::new(bad).unwrap();

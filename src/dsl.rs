@@ -75,6 +75,7 @@
 
 mod components;
 mod reinforcer_time;
+mod trampoline;
 
 use std::cell::Cell;
 use std::collections::BTreeMap;
@@ -90,6 +91,7 @@ use contingency_dsl::ast::{
     SpecialKind, Timeout, TimeoutWrapped, TrialBased, TrialParam,
 };
 use contingency_dsl::enums::{Combinator, Distribution, Domain};
+use contingency_dsl::nested::Nested;
 use contingency_dsl::{
     expand_bindings, expr_to_json, parse, tokenize, AnnotationExtension, ApparatusExtension,
     ContextExtension, DslError, MeasurementExtension, SourceSpan, StimulusExtension,
@@ -97,12 +99,14 @@ use contingency_dsl::{
 };
 use serde_json::{Map, Value};
 
+use crate::json::Json;
 use crate::schedules::LAG_MAX;
 use crate::spec::from_spec;
 use crate::{ContingencyError, Schedule};
 
 use components::Components;
 use reinforcer_time::{Clocks, Time};
+use trampoline::{Call, Trampoline};
 
 /// Why a contingency-dsl program did not become a schedule.
 #[derive(Debug, Clone, PartialEq, Eq, thiserror::Error)]
@@ -134,15 +138,6 @@ impl From<BridgeError> for ContingencyError {
 
 type Result<T> = std::result::Result<T, BridgeError>;
 
-/// The deepest nesting [`from_dsl_str`] accepts, with `let` names replaced
-/// by what they stand for. `Alt` and `Conj` of *n* components count as
-/// *n* - 1 levels, the pairs the spec writes them in; brackets of any kind
-/// count as a level each.
-///
-/// The parser and the spec builder recurse, so text without a limit could
-/// end the host process with a stack overflow.
-pub const MAX_DEPTH: usize = 32;
-
 /// The largest number of schedules [`from_dsl_str`] builds from one program,
 /// simple ones, wrappers and compounds alike, with `let` names replaced and
 /// `Repeat` written out.
@@ -155,9 +150,12 @@ pub const MAX_SCHEDULES: u64 = 100_000;
 /// [`BridgeError::Dsl`] when the text is not a valid program of one
 /// schedule, [`BridgeError::Unrepresentable`] when the spec has no form
 /// for it, and [`BridgeError::Config`] when the engine rejects it or the
-/// program is larger than [`MAX_DEPTH`] or [`MAX_SCHEDULES`].
+/// program has more than [`MAX_SCHEDULES`] schedules.
+///
+/// There is no limit on how deep schedules nest.
 pub fn from_dsl_str(source: &str) -> Result<Box<dyn Schedule>> {
-    Ok(from_spec(&spec_from_dsl_str(source)?)?)
+    let spec = read(source)?;
+    Ok(from_spec(&spec)?)
 }
 
 /// Translate contingency-dsl text to the schedule spec that [`from_dsl_str`]
@@ -167,19 +165,21 @@ pub fn from_dsl_str(source: &str) -> Result<Box<dyn Schedule>> {
 ///
 /// Those of [`from_dsl_str`], except that the engine may still reject the
 /// spec.
+///
+/// `serde_json` drops and writes the spec on the call stack, one frame per
+/// level.
 pub fn spec_from_dsl_str(source: &str) -> Result<Value> {
-    // Before anything that recurses. Text that has no tokens is left to the
-    // parser, which reports it.
-    if let Ok(tokens) = tokenize(source) {
-        check_nesting(&tokens)?;
-    }
+    read(source).map(Json::into_value)
+}
+
+fn read(source: &str) -> Result<Json> {
     // The parser panics on some incomplete text; in a C host the panic would
     // end the process.
     let program = std::panic::catch_unwind(|| parse(source))
         .unwrap_or_else(|_| Err(DslError::parse("the parser failed", SourceSpan::new(1, 1))))?;
     check_source(&tokenize(source)?)?;
-    check_extent(&program)?;
-    to_spec(&expand_bindings(program), 1.0)
+    check_size(&program)?;
+    translate(&expand_bindings(program), 1.0)
 }
 
 /// Reject an annotation that none of the apparatus, context, measurement,
@@ -249,6 +249,10 @@ pub fn check_annotations(source: &str) -> Result<()> {
 /// the [module documentation](self)); [`BridgeError::Config`] for a program
 /// the engine does not run.
 pub fn to_spec(program: &Program, time_unit_seconds: f64) -> Result<Value> {
+    translate(program, time_unit_seconds).map(Json::into_value)
+}
+
+fn translate(program: &Program, time_unit_seconds: f64) -> Result<Json> {
     let ProgramSchedule::Operant(schedule) = &program.schedule else {
         return Err(config("the program has no operant schedule"));
     };
@@ -256,102 +260,59 @@ pub fn to_spec(program: &Program, time_unit_seconds: f64) -> Result<Value> {
     let scope = algorithm_scope(&program.program_annotations, None)?;
     let clocks = Clocks::new(&program.program_annotations, &schedule)?;
     let components = Components::new(&program.program_annotations, &schedule);
-    components.annotate(&program.program_annotations, &schedule)?;
-    let translator = Translator {
+    components.annotate_program()?;
+    let translator = Rc::new(Translator {
+        calls: Trampoline::default(),
         time_unit_seconds,
         components,
         clocks,
-    };
-    translator.expr(&schedule, scope.as_ref())
+    });
+    translator
+        .calls
+        .run(Rc::clone(&translator).expr(schedule, scope))
 }
 
-/// Reject text whose brackets nest deeper than [`MAX_DEPTH`].
-fn check_nesting(tokens: &[Token]) -> Result<()> {
-    let mut depth = 0_usize;
-    for token in tokens {
-        match token.ty {
-            TokenType::LParen | TokenType::LBracket | TokenType::LBrace => depth += 1,
-            TokenType::RParen | TokenType::RBracket | TokenType::RBrace => {
-                depth = depth.saturating_sub(1);
-            }
-            _ => {}
-        }
-        if depth > MAX_DEPTH {
-            return Err(too_deep());
-        }
-    }
-    Ok(())
-}
-
-fn too_deep() -> BridgeError {
-    config(format!(
-        "the program nests deeper than {MAX_DEPTH} levels \
-         (n components of Alt or Conj count as n - 1)"
-    ))
-}
-
-/// How large a schedule is once `let` names are replaced.
-#[derive(Clone, Copy)]
-struct Extent {
-    depth: usize,
-    schedules: u64,
-}
-
-/// Reject a program that is larger than [`MAX_DEPTH`] or [`MAX_SCHEDULES`],
-/// without replacing its `let` names.
-fn check_extent(program: &Program) -> Result<()> {
+/// Reject a program of more than [`MAX_SCHEDULES`] schedules, without
+/// replacing its `let` names.
+fn check_size(program: &Program) -> Result<()> {
     let ProgramSchedule::Operant(schedule) = &program.schedule else {
         return Ok(());
     };
     // A binding can refer only to the bindings before it.
     let mut lets = BTreeMap::new();
     for binding in &program.bindings {
-        let extent = extent(&binding.value, &lets)?;
-        lets.insert(binding.name.as_str(), extent);
+        let size = size(&binding.value, &lets)?;
+        lets.insert(binding.name.as_str(), size);
     }
-    extent(schedule, &lets)?;
+    size(schedule, &lets)?;
     Ok(())
 }
 
-fn extent(expr: &ScheduleExpr, lets: &BTreeMap<&str, Extent>) -> Result<Extent> {
-    if let ScheduleExpr::IdentifierRef(r) = expr {
-        if let Some(bound) = lets.get(r.name.as_str()) {
-            return Ok(*bound);
+/// The number of schedules in `expr` once `let` names are replaced.
+fn size(expr: &ScheduleExpr, lets: &BTreeMap<&str, u64>) -> Result<u64> {
+    let mut total = 0_u64;
+    // With the number of times each is written out.
+    let mut look = vec![(expr.clone(), 1_u64)];
+    while let Some((expr, mut times)) = look.pop() {
+        let bound = match &expr {
+            ScheduleExpr::IdentifierRef(r) => lets.get(r.name.as_str()),
+            _ => None,
+        };
+        total = total.saturating_add(times.saturating_mul(*bound.unwrap_or(&1)));
+        if total > MAX_SCHEDULES {
+            return Err(config(format!(
+                "the program has more than {MAX_SCHEDULES} schedules"
+            )));
         }
-    }
-    let mut depth = 0;
-    let mut schedules = 0_u64;
-    let mut add = |inner: Extent| {
-        depth = inner.depth.max(depth);
-        schedules = schedules.saturating_add(inner.schedules);
-    };
-    map_children(expr.clone(), &mut |child| {
-        add(extent(&child, lets)?);
-        Ok(child)
-    })?;
-    match expr {
-        ScheduleExpr::Compound(c) if matches!(c.combinator, Combinator::Alt | Combinator::Conj) => {
-            depth += c.components.len().saturating_sub(2);
+        if let ScheduleExpr::Modifier(m) = &expr {
+            if m.kind == ModifierKind::Repeat {
+                // A float-to-integer cast saturates.
+                times = times.saturating_mul((m.value.unwrap_or(1.0) as u64).max(1));
+            }
         }
-        ScheduleExpr::Modifier(m) if m.kind == ModifierKind::Repeat => {
-            // A float-to-integer cast saturates.
-            schedules = schedules.saturating_mul(m.value.unwrap_or(1.0) as u64);
-        }
-        _ => {}
+        look.extend(children(&expr)?.into_iter().map(|child| (child, times)));
     }
-    let extent = Extent {
-        depth: depth + 1,
-        schedules: schedules.saturating_add(1),
-    };
-    if extent.depth > MAX_DEPTH {
-        return Err(too_deep());
-    }
-    if extent.schedules > MAX_SCHEDULES {
-        return Err(config(format!(
-            "the program has more than {MAX_SCHEDULES} schedules"
-        )));
-    }
-    Ok(extent)
+    Ok(total)
 }
 
 /// Reject text that the parser accepts but whose syntax tree says something
@@ -461,7 +422,13 @@ fn spec<const N: usize>(ty: &str, params: [(&str, Value); N]) -> Value {
         .filter(|(_, value)| !value.is_null())
         .map(|(key, value)| (key.to_string(), value))
         .collect();
-    serde_json::json!({"type": ty, "params": map})
+    // `json!` would write the parameters out and read them back.
+    let node = [("type", Value::from(ty)), ("params", Value::Object(map))];
+    node.into_iter().map(|(k, v)| (k.to_string(), v)).collect()
+}
+
+fn list(values: Vec<Json>) -> Value {
+    values.into_iter().map(Json::into_value).collect()
 }
 
 fn real(value: f64) -> Result<Value> {
@@ -587,22 +554,24 @@ fn apply_program_decls(program: &Program, mut schedule: ScheduleExpr) -> Result<
                         decl.value
                     )));
                 }
-                schedule = apply_lh(schedule, decl.value, decl.time_unit.as_deref());
+                let calls = Trampoline::default();
+                let hold = (decl.value, decl.time_unit.clone());
+                schedule = calls.run(apply_lh(calls.clone(), schedule, hold));
             }
             "COD" | "FRCO" => {
                 let value = CompoundParam {
                     value: decl.value,
                     time_unit: decl.time_unit.clone(),
                 };
-                schedule = apply_param(schedule, &[Combinator::Conc], &decl.name, &value)?;
+                schedule = apply_everywhere(schedule, &[Combinator::Conc], &decl.name, value)?;
             }
             "BO" => {
                 let value = CompoundParam {
                     value: decl.value,
                     time_unit: decl.time_unit.clone(),
                 };
-                let alternating = [Combinator::Mult, Combinator::Mix];
-                schedule = apply_param(schedule, &alternating, "BO", &value)?;
+                let alternating = &[Combinator::Mult, Combinator::Mix];
+                schedule = apply_everywhere(schedule, alternating, "BO", value)?;
             }
             "RD" if decl.value != 0.0 => {
                 return Err(config(
@@ -624,72 +593,101 @@ fn apply_program_decls(program: &Program, mut schedule: ScheduleExpr) -> Result<
 /// Put `LH` on every leaf that has none. Ratio schedules and `EXT` are left
 /// without it (an LH on them is vacuous); a leaf the engine cannot hold gets
 /// one and is rejected when built, as the written form is.
-fn apply_lh(expr: ScheduleExpr, hold: f64, unit: Option<&str>) -> ScheduleExpr {
-    let boxed = |inner: Box<ScheduleExpr>| Box::new(apply_lh(*inner, hold, unit));
+async fn apply_lh(calls: Trampoline, expr: ScheduleExpr, hold: Time) -> ScheduleExpr {
+    let inside = |inner: ScheduleExpr| -> Call<ScheduleExpr> {
+        Box::pin(apply_lh(calls.clone(), inner, hold.clone()))
+    };
     match expr {
         ScheduleExpr::Atomic(a) if a.schedule_type.domain == Domain::Ratio => {
             ScheduleExpr::Atomic(a)
         }
         ScheduleExpr::Modifier(m) if m.kind == ModifierKind::Pr => ScheduleExpr::Modifier(m),
         ScheduleExpr::Modifier(mut m) if m.kind == ModifierKind::Repeat && m.inner.is_some() => {
-            m.inner = m.inner.map(boxed);
+            if let Some(inner) = m.inner.take() {
+                let inner = calls.enter(inside(inner.into_inner())).await;
+                m.inner = Some(Nested::new(inner));
+            }
             ScheduleExpr::Modifier(m)
         }
         ScheduleExpr::TimeoutWrapped(mut w) => {
-            w.inner = boxed(w.inner);
+            w.inner = Nested::new(calls.enter(inside(w.inner.into_inner())).await);
             ScheduleExpr::TimeoutWrapped(w)
         }
         ScheduleExpr::ResponseCostWrapped(mut w) => {
-            w.inner = boxed(w.inner);
+            w.inner = Nested::new(calls.enter(inside(w.inner.into_inner())).await);
             ScheduleExpr::ResponseCostWrapped(w)
         }
         ScheduleExpr::Compound(mut c) => {
-            c.components = c
-                .components
-                .into_iter()
-                .map(|e| apply_lh(e, hold, unit))
-                .collect();
+            let mut components = Vec::new();
+            for component in c.components {
+                components.push(calls.enter(inside(component)).await);
+            }
+            c.components = Nested::new(components);
             ScheduleExpr::Compound(c)
         }
         ScheduleExpr::Annotated(a) => {
-            let AnnotatedSchedule { expr, annotations } = *a;
-            ScheduleExpr::Annotated(Box::new(AnnotatedSchedule {
-                expr: apply_lh(expr, hold, unit),
+            let AnnotatedSchedule { expr, annotations } = a.into_inner();
+            ScheduleExpr::Annotated(Nested::new(AnnotatedSchedule {
+                expr: calls.enter(inside(expr)).await,
                 annotations,
             }))
         }
         leaf @ (ScheduleExpr::Atomic(_)
         | ScheduleExpr::Modifier(_)
         | ScheduleExpr::SecondOrder(_)) => ScheduleExpr::LimitedHold(LimitedHold {
-            hold_duration: hold,
-            inner: Box::new(leaf),
-            time_unit: unit.map(str::to_string),
+            hold_duration: hold.0,
+            inner: Nested::new(leaf),
+            time_unit: hold.1,
         }),
         other => other,
     }
 }
 
-/// Set `name` on every `Conc` that does not set it, however deeply nested.
-/// On directional COD entries with no base, the value becomes the base.
-fn apply_param(
+/// A parameter for every compound of these kinds that does not set it.
+#[derive(Clone)]
+struct Everywhere {
+    combinators: &'static [Combinator],
+    name: String,
+    value: CompoundParam,
+}
+
+fn apply_everywhere(
     expr: ScheduleExpr,
-    combinators: &[Combinator],
+    combinators: &'static [Combinator],
     name: &str,
-    value: &CompoundParam,
+    value: CompoundParam,
 ) -> Result<ScheduleExpr> {
-    let mut expr = map_children(expr, &mut |child| {
-        apply_param(child, combinators, name, value)
-    })?;
+    let name = name.to_string();
+    let param = Rc::new(Everywhere {
+        combinators,
+        name,
+        value,
+    });
+    let calls = Trampoline::default();
+    calls.run(apply_param(calls.clone(), expr, param))
+}
+
+/// Set the parameter in `expr`, however deeply nested. On directional COD
+/// entries with no base, the value becomes the base.
+async fn apply_param(
+    calls: Trampoline,
+    expr: ScheduleExpr,
+    param: Rc<Everywhere>,
+) -> Result<ScheduleExpr> {
+    let inside = |child: ScheduleExpr| -> Call<Result<ScheduleExpr>> {
+        Box::pin(apply_param(calls.clone(), child, Rc::clone(&param)))
+    };
+    let mut expr = map_children(&calls, expr, &inside).await?;
     if let ScheduleExpr::Compound(c) = &mut expr {
-        if combinators.contains(&c.combinator) {
+        if param.combinators.contains(&c.combinator) {
             match c
                 .params
                 .get_or_insert_with(BTreeMap::new)
-                .entry(name.to_string())
-                .or_insert_with(|| CombinatorParamValue::Scalar(value.clone()))
+                .entry(param.name.clone())
+                .or_insert_with(|| CombinatorParamValue::Scalar(param.value.clone()))
             {
                 CombinatorParamValue::Directional(d) if d.base.is_none() => {
-                    d.base = Some(value.clone());
+                    d.base = Some(param.value.clone());
                 }
                 _ => {}
             }
@@ -698,55 +696,61 @@ fn apply_param(
     Ok(expr)
 }
 
-type ChildFn<'a> = &'a mut dyn FnMut(ScheduleExpr) -> Result<ScheduleExpr>;
+type ChildFn<'a> = &'a dyn Fn(ScheduleExpr) -> Call<Result<ScheduleExpr>>;
 
-/// `expr` with `f` applied to each schedule directly inside it: components,
-/// wrapped schedules, `PUNISH` schedules and the schedules of a trial.
-/// (The two slots of a second-order schedule hold atomic schedules only.)
-fn map_children(expr: ScheduleExpr, f: ChildFn) -> Result<ScheduleExpr> {
+/// `expr` with `f` applied to each schedule directly inside it (see
+/// [`children`]).
+async fn map_children(
+    calls: &Trampoline,
+    expr: ScheduleExpr,
+    f: ChildFn<'_>,
+) -> Result<ScheduleExpr> {
     Ok(match expr {
         ScheduleExpr::Compound(mut c) => {
-            c.components = c
-                .components
-                .into_iter()
-                .map(&mut *f)
-                .collect::<Result<_>>()?;
+            let mut components = Vec::new();
+            for component in c.components {
+                components.push(calls.enter(f(component)).await?);
+            }
+            c.components = Nested::new(components);
             for param in c.params.iter_mut().flat_map(BTreeMap::values_mut) {
                 if let CombinatorParamValue::Punish(p) = param {
-                    map_punish(&mut p.payload, f)?;
+                    for schedule in punished_mut(&mut p.payload)? {
+                        let child = expr_from_json(schedule)?;
+                        *schedule = expr_to_json(&calls.enter(f(child)).await?);
+                    }
                 }
             }
             ScheduleExpr::Compound(c)
         }
         ScheduleExpr::Modifier(mut m) => {
             if let Some(inner) = m.inner.take() {
-                m.inner = Some(Box::new(f(*inner)?));
+                m.inner = Some(Nested::new(calls.enter(f(inner.into_inner())).await?));
             }
             ScheduleExpr::Modifier(m)
         }
         ScheduleExpr::LimitedHold(mut w) => {
-            w.inner = Box::new(f(*w.inner)?);
+            w.inner = Nested::new(calls.enter(f(w.inner.into_inner())).await?);
             ScheduleExpr::LimitedHold(w)
         }
         ScheduleExpr::TimeoutWrapped(mut w) => {
-            w.inner = Box::new(f(*w.inner)?);
+            w.inner = Nested::new(calls.enter(f(w.inner.into_inner())).await?);
             ScheduleExpr::TimeoutWrapped(w)
         }
         ScheduleExpr::ResponseCostWrapped(mut w) => {
-            w.inner = Box::new(f(*w.inner)?);
+            w.inner = Nested::new(calls.enter(f(w.inner.into_inner())).await?);
             ScheduleExpr::ResponseCostWrapped(w)
         }
         ScheduleExpr::Annotated(a) => {
-            let AnnotatedSchedule { expr, annotations } = *a;
-            ScheduleExpr::Annotated(Box::new(AnnotatedSchedule {
-                expr: f(expr)?,
+            let AnnotatedSchedule { expr, annotations } = a.into_inner();
+            ScheduleExpr::Annotated(Nested::new(AnnotatedSchedule {
+                expr: calls.enter(f(expr)).await?,
                 annotations,
             }))
         }
         ScheduleExpr::TrialBased(mut t) => {
             for param in t.params.values_mut() {
                 if let TrialParam::Schedule(inner) = param {
-                    **inner = f((**inner).clone())?;
+                    *inner = Nested::new(calls.enter(f((**inner).clone())).await?);
                 }
             }
             ScheduleExpr::TrialBased(t)
@@ -755,38 +759,87 @@ fn map_children(expr: ScheduleExpr, f: ChildFn) -> Result<ScheduleExpr> {
     })
 }
 
-/// Apply `f` to every schedule of a `PUNISH` payload, in place.
-fn map_punish(payload: &mut JsonValue, f: ChildFn) -> Result<()> {
+/// The schedules directly inside `expr`: components, wrapped schedules,
+/// `PUNISH` schedules and the schedules of a trial. (The two slots of a
+/// second-order schedule hold atomic schedules only.)
+fn children(expr: &ScheduleExpr) -> Result<Vec<ScheduleExpr>> {
+    Ok(match expr {
+        ScheduleExpr::Compound(c) => {
+            let mut out = c.components.to_vec();
+            for param in c.params.iter().flat_map(BTreeMap::values) {
+                if let CombinatorParamValue::Punish(p) = param {
+                    for schedule in punished_mut(&mut p.payload.clone())? {
+                        out.push(expr_from_json(schedule)?);
+                    }
+                }
+            }
+            out
+        }
+        ScheduleExpr::Modifier(m) => m.inner.iter().map(|inner| (**inner).clone()).collect(),
+        ScheduleExpr::LimitedHold(w) => vec![(*w.inner).clone()],
+        ScheduleExpr::TimeoutWrapped(w) => vec![(*w.inner).clone()],
+        ScheduleExpr::ResponseCostWrapped(w) => vec![(*w.inner).clone()],
+        ScheduleExpr::Annotated(a) => vec![a.expr.clone()],
+        ScheduleExpr::TrialBased(t) => t
+            .params
+            .values()
+            .filter_map(|param| match param {
+                TrialParam::Schedule(inner) => Some((**inner).clone()),
+                _ => None,
+            })
+            .collect(),
+        _ => Vec::new(),
+    })
+}
+
+/// Call `f` with `expr` and every schedule inside it.
+fn visit(expr: &ScheduleExpr, f: &mut dyn FnMut(&ScheduleExpr)) -> Result<()> {
+    let mut look = vec![expr.clone()];
+    while let Some(expr) = look.pop() {
+        f(&expr);
+        look.extend(children(&expr)?.into_iter().rev());
+    }
+    Ok(())
+}
+
+/// The schedules of a `PUNISH` payload.
+fn punished_mut(payload: &mut JsonValue) -> Result<Vec<&mut JsonValue>> {
     let JsonValue::Object(forms) = payload else {
         return Err(config("unsupported PUNISH parameter value"));
     };
+    let mut out = Vec::new();
     for (form, value) in forms.iter_mut() {
         if form == "changeover" {
-            *value = expr_to_json(&f(expr_from_json(value)?)?);
+            out.push(value);
         } else if let JsonValue::Array(entries) = value {
-            for entry in entries {
+            for entry in entries.iter_mut() {
                 if let JsonValue::Object(map) = entry {
-                    if let Some(schedule) = map.get_mut("schedule") {
-                        *schedule = expr_to_json(&f(expr_from_json(schedule)?)?);
-                    }
+                    out.extend(map.get_mut("schedule"));
                 }
             }
         }
     }
-    Ok(())
+    Ok(out)
 }
 
 // -----------------------------------------------------------------------------
 // Syntax tree → spec
 // -----------------------------------------------------------------------------
 
-struct Translator<'a> {
-    components: Components<'a>,
+struct Translator {
+    calls: Trampoline,
+    components: Components,
     clocks: Clocks,
     time_unit_seconds: f64,
 }
 
-impl Translator<'_> {
+impl Translator {
+    /// The spec of a schedule inside the one being translated.
+    async fn inner(self: &Rc<Self>, node: &ScheduleExpr, scope: Option<&Scope>) -> Result<Json> {
+        let call = Rc::clone(self).expr(node.clone(), scope.cloned());
+        self.calls.enter(Box::pin(call)).await
+    }
+
     fn scaled(&self, value: f64, unit: Option<&str>) -> Result<f64> {
         let factor = match unit {
             None | Some("s") => 1.0,
@@ -819,13 +872,16 @@ impl Translator<'_> {
         Ok(out)
     }
 
-    fn expr(&self, node: &ScheduleExpr, scope: Option<&Scope>) -> Result<Value> {
-        match node {
+    async fn expr(self: Rc<Self>, node: ScheduleExpr, scope: Option<Scope>) -> Result<Json> {
+        let scope = scope.as_ref();
+        let out = match &node {
             ScheduleExpr::Annotated(a) => {
                 self.components.annotate(&a.annotations, &a.expr)?;
                 let inner = algorithm_scope(&a.annotations, scope)?;
-                self.clocks
-                    .under(&a.annotations, || self.expr(&a.expr, inner.as_ref()))
+                self.clocks.enter(&a.annotations);
+                let out = self.inner(&a.expr, inner.as_ref()).await;
+                self.clocks.leave();
+                return out;
             }
             ScheduleExpr::Atomic(a) => self.atomic(a, scope),
             ScheduleExpr::Special(s) => Ok(spec(
@@ -835,21 +891,20 @@ impl Translator<'_> {
                 },
                 [],
             )),
-            ScheduleExpr::Compound(c) => self.compound(c, scope),
-            ScheduleExpr::Modifier(m) => self.modifier(m, scope),
-            ScheduleExpr::LimitedHold(lh) => match fold_trial_based_lh(lh)? {
-                Some(trial) => self.trial_based(&trial, scope),
-                None => Ok(spec(
-                    "LimitedHold",
-                    [
-                        ("inner", self.expr(&lh.inner, scope)?),
-                        (
-                            "hold",
-                            self.time(lh.hold_duration, lh.time_unit.as_deref())?,
-                        ),
-                    ],
-                )),
-            },
+            ScheduleExpr::Compound(c) => return self.compound(c, scope).await,
+            ScheduleExpr::Modifier(m) => self.modifier(m, scope).await,
+            ScheduleExpr::LimitedHold(lh) => {
+                if let Some(trial) = fold_trial_based_lh(lh)? {
+                    self.trial_based(&trial, scope).await
+                } else {
+                    let inner = self.inner(&lh.inner, scope).await?;
+                    let hold = self.time(lh.hold_duration, lh.time_unit.as_deref())?;
+                    Ok(spec(
+                        "LimitedHold",
+                        [("inner", inner.into_value()), ("hold", hold)],
+                    ))
+                }
+            }
             ScheduleExpr::SecondOrder(so) => Ok(spec(
                 "SecondOrder",
                 [
@@ -858,30 +913,34 @@ impl Translator<'_> {
                 ],
             )),
             ScheduleExpr::IdentifierRef(r) => Err(unresolved(&r.name)),
-            ScheduleExpr::TimeoutWrapped(w) => Ok(spec(
-                "Timeout",
-                [
-                    ("inner", self.expr(&w.inner, scope)?),
-                    (
-                        "duration",
-                        self.time(w.timeout.duration, w.timeout.duration_unit.as_deref())?,
-                    ),
-                    (
-                        "reset_on_response",
-                        Value::from(w.timeout.reset_on_response),
-                    ),
-                ],
-            )),
-            ScheduleExpr::ResponseCostWrapped(w) => Ok(spec(
-                "ResponseCost",
-                [
-                    ("inner", self.expr(&w.inner, scope)?),
-                    ("amount", real(w.response_cost.amount)?),
-                    ("unit", Value::from(w.response_cost.unit.as_str())),
-                ],
-            )),
+            ScheduleExpr::TimeoutWrapped(w) => {
+                let inner = self.inner(&w.inner, scope).await?;
+                let unit = w.timeout.duration_unit.as_deref();
+                let duration = self.time(w.timeout.duration, unit)?;
+                let reset_on_response = Value::from(w.timeout.reset_on_response);
+                Ok(spec(
+                    "Timeout",
+                    [
+                        ("inner", inner.into_value()),
+                        ("duration", duration),
+                        ("reset_on_response", reset_on_response),
+                    ],
+                ))
+            }
+            ScheduleExpr::ResponseCostWrapped(w) => {
+                let inner = self.inner(&w.inner, scope).await?;
+                let amount = real(w.response_cost.amount)?;
+                Ok(spec(
+                    "ResponseCost",
+                    [
+                        ("inner", inner.into_value()),
+                        ("amount", amount),
+                        ("unit", Value::from(w.response_cost.unit.as_str())),
+                    ],
+                ))
+            }
             ScheduleExpr::AversiveSchedule(a) => self.aversive(a),
-            ScheduleExpr::TrialBased(t) => self.trial_based(t, scope),
+            ScheduleExpr::TrialBased(t) => self.trial_based(t, scope).await,
             ScheduleExpr::AdjustingSchedule(a) => self.adjusting(a),
             ScheduleExpr::InterlockingSchedule(i) => Ok(spec(
                 "InterlockingSchedule",
@@ -900,7 +959,8 @@ impl Translator<'_> {
             ScheduleExpr::Respondent(_) | ScheduleExpr::RespondentExtension(_) => {
                 Err(config("a respondent expression is not a schedule"))
             }
-        }
+        };
+        out.map(Json::from)
     }
 
     fn slot(&self, slot: &SecondOrderSlot, scope: Option<&Scope>) -> Result<Value> {
@@ -965,22 +1025,21 @@ impl Translator<'_> {
         }
     }
 
-    fn compound(&self, c: &Compound, scope: Option<&Scope>) -> Result<Value> {
+    async fn compound(self: &Rc<Self>, c: &Compound, scope: Option<&Scope>) -> Result<Json> {
         // Before the components, which may hold a `Mult` or `Mix` too.
         let presentation = match c.combinator {
             Combinator::Mult | Combinator::Mix => self.components.take(),
             _ => None,
         };
-        let translate = || {
-            c.components
-                .iter()
-                .map(|e| self.expr(e, scope))
-                .collect::<Result<Vec<Value>>>()
+        let (outer, reinforcers) = match c.combinator {
+            Combinator::Mult | Combinator::Mix => self.clocks.stop(c)?,
+            _ => (self.clocks.is_stopped(), None),
         };
-        let (components, reinforcers) = match c.combinator {
-            Combinator::Mult | Combinator::Mix => self.clocks.stopped_by(c, translate)?,
-            _ => (translate()?, None),
-        };
+        let mut components = Vec::new();
+        for component in &c.components {
+            components.push(self.inner(component, scope).await?);
+        }
+        self.clocks.set_stopped(outer);
         let empty = BTreeMap::new();
         let params = c.params.as_ref().unwrap_or(&empty);
         let name = c.combinator.as_str();
@@ -1004,7 +1063,7 @@ impl Translator<'_> {
         }
 
         match c.combinator {
-            Combinator::Conc => self.concurrent(components, params, scope),
+            Combinator::Conc => self.concurrent(components, params, scope).await,
             Combinator::Alt | Combinator::Conj => {
                 let ty = if c.combinator == Combinator::Alt {
                     "Alternative"
@@ -1015,7 +1074,10 @@ impl Translator<'_> {
                 // The spec takes two schedules: fold to the left.
                 components
                     .into_iter()
-                    .reduce(|acc, next| spec(ty, [("first", acc), ("second", next)]))
+                    .reduce(|acc, next| {
+                        let pair = [("first", acc.into_value()), ("second", next.into_value())];
+                        spec(ty, pair).into()
+                    })
                     .filter(|_| count >= 2)
                     .ok_or_else(|| config(format!("{name} requires >= 2 components, got {count}")))
             }
@@ -1078,7 +1140,7 @@ impl Translator<'_> {
                         "Mixed"
                     },
                     [
-                        ("components", Value::from(components)),
+                        ("components", list(components)),
                         ("stimuli", stimuli),
                         ("component_duration", duration),
                         ("order", order),
@@ -1090,19 +1152,18 @@ impl Translator<'_> {
                         ("reinforcer_duration", reinforcers),
                         ("blackout", blackout),
                     ],
-                ))
+                )
+                .into())
             }
             Combinator::Chain => {
                 let stimuli = stimulus_names(components.len());
                 Ok(spec(
                     "Chained",
-                    [
-                        ("components", Value::from(components)),
-                        ("stimuli", stimuli),
-                    ],
-                ))
+                    [("components", list(components)), ("stimuli", stimuli)],
+                )
+                .into())
             }
-            Combinator::Tand => Ok(spec("Tandem", [("components", Value::from(components))])),
+            Combinator::Tand => Ok(spec("Tandem", [("components", list(components))]).into()),
             Combinator::Overlay => overlay(c, components, params),
             Combinator::Interpolate | Combinator::Interp => {
                 let [base, probe] = pair("Interpolate", components)?;
@@ -1114,26 +1175,29 @@ impl Translator<'_> {
                     Some(_) => return Err(config("unsupported onset parameter value")),
                 };
                 let interval = onset.filter(|o| *o > 0.0).unwrap_or(1.0);
+                let (every, duration) = (real(interval)?, real(interval / 2.0)?);
+                let first = onset.map_or(Ok(Value::Null), real)?;
                 Ok(spec(
                     "Interpolate",
                     [
-                        ("base", base),
-                        ("probe", probe),
-                        ("interval", real(interval)?),
-                        ("probe_duration", real(interval / 2.0)?),
-                        ("first_probe_at", onset.map_or(Ok(Value::Null), real)?),
+                        ("base", base.into_value()),
+                        ("probe", probe.into_value()),
+                        ("interval", every),
+                        ("probe_duration", duration),
+                        ("first_probe_at", first),
                     ],
-                ))
+                )
+                .into())
             }
         }
     }
 
-    fn concurrent(
-        &self,
-        components: Vec<Value>,
+    async fn concurrent(
+        self: &Rc<Self>,
+        components: Vec<Json>,
         params: &BTreeMap<String, CombinatorParamValue>,
         scope: Option<&Scope>,
-    ) -> Result<Value> {
+    ) -> Result<Json> {
         let mut cod = real(0.0)?;
         let mut cod_directional = Value::Null;
         match params.get("COD") {
@@ -1172,16 +1236,16 @@ impl Translator<'_> {
             Some(_) => return Err(config("unsupported FRCO parameter value")),
         };
         let count = components.len();
+        let (punish, punish_changeover, punish_directional) = match params.get("PUNISH") {
+            None => Default::default(),
+            Some(CombinatorParamValue::Punish(p)) => self.punish(&p.payload, count, scope).await?,
+            Some(_) => return Err(config("unsupported PUNISH parameter value")),
+        };
         let components: Map<String, Value> = components
             .into_iter()
             .enumerate()
-            .map(|(i, value)| (format!("c{i}"), value))
+            .map(|(i, value)| (format!("c{i}"), value.into_value()))
             .collect();
-        let (punish, punish_changeover, punish_directional) = match params.get("PUNISH") {
-            None => (Value::Null, Value::Null, Value::Null),
-            Some(CombinatorParamValue::Punish(p)) => self.punish(&p.payload, count, scope)?,
-            Some(_) => return Err(config("unsupported PUNISH parameter value")),
-        };
         Ok(spec(
             "Concurrent",
             [
@@ -1189,21 +1253,22 @@ impl Translator<'_> {
                 ("cod", cod),
                 ("frco", Value::from(frco)),
                 ("cod_directional", cod_directional),
-                ("punish", punish),
-                ("punish_changeover", punish_changeover),
-                ("punish_directional", punish_directional),
+                ("punish", punish.into_value()),
+                ("punish_changeover", punish_changeover.into_value()),
+                ("punish_directional", punish_directional.into_value()),
             ],
-        ))
+        )
+        .into())
     }
 
     /// `(punish, punish_changeover, punish_directional)` of a `Conc`, each
     /// `Null` when the DSL has none.
-    fn punish(
-        &self,
+    async fn punish(
+        self: &Rc<Self>,
         payload: &JsonValue,
         count: usize,
         scope: Option<&Scope>,
-    ) -> Result<(Value, Value, Value)> {
+    ) -> Result<(Json, Json, Json)> {
         let forms = object(payload)?;
         if let Some(unknown) = forms
             .keys()
@@ -1211,19 +1276,19 @@ impl Translator<'_> {
         {
             return Err(config(format!("unknown PUNISH form {unknown:?}")));
         }
-        let schedule = |value: &JsonValue| self.expr(&expr_from_json(value)?, scope);
 
-        let mut punish = Map::new();
+        let mut punish: Vec<(String, Json)> = Vec::new();
         for entry in entries(forms, "component")? {
             let entry = object(entry)?;
-            punish.insert(
-                operandum(&dir_ref_from_json(field(entry, "component")?)?),
-                schedule(field(entry, "schedule")?)?,
-            );
+            let component = operandum(&dir_ref_from_json(field(entry, "component")?)?);
+            let schedule = expr_from_json(field(entry, "schedule")?)?;
+            punish.push((component, self.inner(&schedule, scope).await?));
         }
-        let changeover = forms.get("changeover").map_or(Ok(Value::Null), &schedule)?;
-        let mut directional: Vec<Value> = Vec::new();
-        let mut seen: Vec<(String, String)> = Vec::new();
+        let changeover = match forms.get("changeover") {
+            None => Json::default(),
+            Some(value) => self.inner(&expr_from_json(value)?, scope).await?,
+        };
+        let mut directional: Vec<(String, String, Json)> = Vec::new();
         for entry in entries(forms, "directional")? {
             let entry = object(entry)?;
             let from = operandum(&dir_ref_from_json(field(entry, "from")?)?);
@@ -1235,22 +1300,43 @@ impl Translator<'_> {
                     )));
                 }
             }
-            if seen.contains(&(from.clone(), to.clone())) {
+            if directional.iter().any(|d| d.0 == from && d.1 == to) {
                 return Err(config(format!("PUNISH({from}->{to}) set more than once")));
             }
-            let schedule = schedule(field(entry, "schedule")?)?;
-            directional.push(serde_json::json!({"from": from, "to": to, "schedule": schedule}));
-            seen.push((from, to));
+            let schedule = expr_from_json(field(entry, "schedule")?)?;
+            let schedule = self.inner(&schedule, scope).await?;
+            directional.push((from, to, schedule));
         }
-        let or_null = |empty: bool, value: Value| if empty { Value::Null } else { value };
+
+        let mut by_component = Map::new();
+        for (component, schedule) in punish {
+            // A repeated component keeps its last schedule.
+            let earlier = by_component.insert(component, schedule.into_value());
+            drop(earlier.map(Json::from));
+        }
+        let by_direction: Vec<Value> = directional
+            .into_iter()
+            .map(|(from, to, schedule)| {
+                let mut entry = serde_json::json!({"from": from, "to": to});
+                entry["schedule"] = schedule.into_value();
+                entry
+            })
+            .collect();
+        let or_null = |empty: bool, value: Value| {
+            if empty {
+                Json::default()
+            } else {
+                value.into()
+            }
+        };
         Ok((
-            or_null(punish.is_empty(), Value::Object(punish)),
+            or_null(by_component.is_empty(), Value::Object(by_component)),
             changeover,
-            or_null(directional.is_empty(), Value::from(directional)),
+            or_null(by_direction.is_empty(), Value::from(by_direction)),
         ))
     }
 
-    fn modifier(&self, m: &Modifier, scope: Option<&Scope>) -> Result<Value> {
+    async fn modifier(self: &Rc<Self>, m: &Modifier, scope: Option<&Scope>) -> Result<Value> {
         let name = m.kind.as_str();
         match m.kind {
             ModifierKind::Drl | ModifierKind::Drh | ModifierKind::Dro => {
@@ -1308,16 +1394,14 @@ impl Translator<'_> {
                     return Err(config(format!("Repeat requires a count >= 2, got {count}")));
                 }
                 // Each copy is translated on its own: it draws its own seeds.
-                let components: Vec<Value> = (0..count)
-                    .map(|_| self.expr(inner, scope))
-                    .collect::<Result<_>>()?;
+                let mut components = Vec::new();
+                for _ in 0..count {
+                    components.push(self.inner(inner, scope).await?);
+                }
                 let stimuli = stimulus_names(components.len());
                 Ok(spec(
                     "Chained",
-                    [
-                        ("components", Value::from(components)),
-                        ("stimuli", stimuli),
-                    ],
+                    [("components", list(components)), ("stimuli", stimuli)],
                 ))
             }
             ModifierKind::Pctl => {
@@ -1452,7 +1536,21 @@ impl Translator<'_> {
         })
     }
 
-    fn trial_based(&self, t: &TrialBased, scope: Option<&Scope>) -> Result<Value> {
+    /// The schedule under `key` of a trial, `Null` when there is none.
+    async fn outcome(
+        self: &Rc<Self>,
+        t: &TrialBased,
+        key: &str,
+        scope: Option<&Scope>,
+    ) -> Result<Json> {
+        match t.params.get(key) {
+            None => Ok(Json::default()),
+            Some(TrialParam::Schedule(s)) => self.inner(s, scope).await,
+            Some(other) => Err(config(format!("{key} must be a schedule, got {other:?}"))),
+        }
+    }
+
+    async fn trial_based(self: &Rc<Self>, t: &TrialBased, scope: Option<&Scope>) -> Result<Value> {
         let time = |key: &str, unit_key: &str| -> Result<Option<Value>> {
             let value = match t.params.get(key) {
                 None => return Ok(None),
@@ -1466,13 +1564,6 @@ impl Translator<'_> {
             };
             self.time(value, unit).map(Some)
         };
-        let nested = |key: &str| match t.params.get(key) {
-            None => Ok(Value::Null),
-            Some(TrialParam::Schedule(s)) => self.expr(s, scope),
-            Some(other) => Err(config(format!("{key} must be a schedule, got {other:?}"))),
-        };
-        // The schedule of an error and the duration of its timeout.
-        let error = |key: &str| error_outcome(key, nested(key)?);
         let zero = real(0.0)?;
 
         match t.trial_type.as_str() {
@@ -1495,19 +1586,21 @@ impl Translator<'_> {
                     None => real(5.0)?,
                 };
                 // In this order: each nested schedule takes the next seed.
-                let consequence = nested("consequence")?;
-                let (incorrect, incorrect_duration) = error("incorrect")?;
+                let consequence = self.outcome(t, "consequence", scope).await?;
+                let (incorrect, incorrect_duration) =
+                    error_outcome("incorrect", self.outcome(t, "incorrect", scope).await?)?;
+                let seed = next_seed(scope)?;
                 Ok(spec(
                     "MatchingToSample",
                     [
                         ("n_comparisons", comparisons),
                         ("sample_duration", sample),
                         ("choice_timeout", choice),
-                        ("consequence", consequence),
-                        ("incorrect", incorrect),
+                        ("consequence", consequence.into_value()),
+                        ("incorrect", incorrect.into_value()),
                         ("incorrect_duration", incorrect_duration),
                         ("iti", iti),
-                        ("seed", next_seed(scope)?),
+                        ("seed", seed),
                         ("correction", correction),
                     ],
                 ))
@@ -1521,21 +1614,26 @@ impl Translator<'_> {
                 let window = time("responseWindow", "responseWindowUnit")?
                     .ok_or_else(|| config("GoNoGo requires a 'responseWindow' parameter"))?;
                 // In this order: each nested schedule takes the next seed.
-                let consequence = nested("consequence")?;
-                let (miss, miss_duration) = error("incorrect")?;
-                let (false_alarm, false_alarm_duration) = error("falseAlarm")?;
+                let consequence = self.outcome(t, "consequence", scope).await?;
+                let (miss, miss_duration) =
+                    error_outcome("incorrect", self.outcome(t, "incorrect", scope).await?)?;
+                let (false_alarm, false_alarm_duration) =
+                    error_outcome("falseAlarm", self.outcome(t, "falseAlarm", scope).await?)?;
+                let iti = time("ITI", "ITI_unit")?.unwrap_or(zero);
+                let go_probability = real(0.5)?;
+                let seed = next_seed(scope)?;
                 Ok(spec(
                     "GoNoGo",
                     [
-                        ("go_probability", real(0.5)?),
+                        ("go_probability", go_probability),
                         ("response_window", window),
-                        ("iti", time("ITI", "ITI_unit")?.unwrap_or(zero)),
-                        ("correct_go_schedule", consequence),
-                        ("miss", miss),
+                        ("iti", iti),
+                        ("correct_go_schedule", consequence.into_value()),
+                        ("miss", miss.into_value()),
                         ("miss_duration", miss_duration),
-                        ("false_alarm", false_alarm),
+                        ("false_alarm", false_alarm.into_value()),
                         ("false_alarm_duration", false_alarm_duration),
-                        ("seed", next_seed(scope)?),
+                        ("seed", seed),
                     ],
                 ))
             }
@@ -1549,7 +1647,7 @@ impl Translator<'_> {
 /// schedule of reinforcement. The other time schedules, which would
 /// reinforce errors by the clock, and an `FT` inside another schedule are
 /// rejected.
-fn error_outcome(key: &str, schedule: Value) -> Result<(Value, Value)> {
+fn error_outcome(key: &str, schedule: Json) -> Result<(Json, Value)> {
     if schedule["type"] == "FT" {
         let interval = &schedule["params"]["interval"];
         if interval.as_f64().is_some_and(|t| t <= 0.0) {
@@ -1557,7 +1655,7 @@ fn error_outcome(key: &str, schedule: Value) -> Result<(Value, Value)> {
                 "{key}: FT requires interval > 0, got {interval}"
             )));
         }
-        return Ok((Value::Null, interval.clone()));
+        return Ok((Json::default(), interval.clone()));
     }
     if has_time_schedule(&schedule) {
         return Err(config(format!(
@@ -1570,11 +1668,18 @@ fn error_outcome(key: &str, schedule: Value) -> Result<(Value, Value)> {
 
 /// Whether `schedule`, or a schedule inside it, is a time schedule.
 fn has_time_schedule(schedule: &Value) -> bool {
-    matches!(schedule["type"].as_str(), Some("FT" | "VT" | "RT"))
-        || ["inner", "overall", "unit"]
-            .iter()
-            .filter_map(|key| schedule["params"].get(*key))
-            .any(has_time_schedule)
+    let mut look = vec![schedule];
+    while let Some(schedule) = look.pop() {
+        if matches!(schedule["type"].as_str(), Some("FT" | "VT" | "RT")) {
+            return true;
+        }
+        look.extend(
+            ["inner", "overall", "unit"]
+                .iter()
+                .filter_map(|key| schedule["params"].get(*key)),
+        );
+    }
+    false
 }
 
 fn unresolved(name: &str) -> BridgeError {
@@ -1587,8 +1692,8 @@ fn stimulus_names(count: usize) -> Value {
     (0..count).map(|i| Value::from(format!("s{i}"))).collect()
 }
 
-fn pair(name: &str, components: Vec<Value>) -> Result<[Value; 2]> {
-    <[Value; 2]>::try_from(components).map_err(|c| {
+fn pair(name: &str, components: Vec<Json>) -> Result<[Json; 2]> {
+    <[Json; 2]>::try_from(components).map_err(|c| {
         config(format!(
             "{name} requires exactly 2 components, got {}",
             c.len()
@@ -1606,17 +1711,23 @@ fn operandum(reference: &DirRef) -> String {
 
 fn overlay(
     c: &Compound,
-    components: Vec<Value>,
+    components: Vec<Json>,
     params: &BTreeMap<String, CombinatorParamValue>,
-) -> Result<Value> {
-    let [mut base, punisher] = pair("Overlay", components)?;
+) -> Result<Json> {
+    let [base, punisher] = pair("Overlay", components)?;
     let target = match params.get("target") {
         None => "all",
         Some(CombinatorParamValue::Raw(JsonValue::String(s))) => s.as_str(),
         Some(_) => return Err(config("unsupported Overlay target value")),
     };
     match target {
-        "all" => Ok(spec("Overlay", [("base", base), ("punisher", punisher)])),
+        "all" => {
+            let pair = [
+                ("base", base.into_value()),
+                ("punisher", punisher.into_value()),
+            ];
+            Ok(spec("Overlay", pair).into())
+        }
         "changeover" => {
             // The runtime of Conc(..., PUNISH(changeover)=P).
             if !matches!(&c.components[0], ScheduleExpr::Compound(b) if b.combinator == Combinator::Conc)
@@ -1624,7 +1735,7 @@ fn overlay(
                 return Err(config("Overlay target=changeover requires a Conc baseline"));
             }
             let params = base["params"]
-                .as_object_mut()
+                .as_object()
                 .ok_or_else(|| config("Overlay baseline has no params"))?;
             if params.contains_key("punish_changeover") || params.contains_key("punish_directional")
             {
@@ -1633,8 +1744,9 @@ fn overlay(
                      (PUNISH(changeover) or PUNISH(x->y)) is ambiguous",
                 ));
             }
-            params.insert("punish_changeover".to_string(), punisher);
-            Ok(base)
+            let mut base = base.into_value();
+            base["params"]["punish_changeover"] = punisher.into_value();
+            Ok(base.into())
         }
         other => Err(unrepresentable(format!("Overlay target {other:?}"))),
     }
@@ -1643,20 +1755,22 @@ fn overlay(
 /// `MTS(...) LH10s` means `MTS(..., LH=10s)`. `None` when the held schedule
 /// is not a trial.
 fn fold_trial_based_lh(lh: &LimitedHold) -> Result<Option<TrialBased>> {
-    let inner = match lh.inner.as_ref() {
-        ScheduleExpr::LimitedHold(inner) => fold_trial_based_lh(inner)?,
-        ScheduleExpr::TrialBased(t) => Some(t.clone()),
-        _ => None,
-    };
-    let Some(mut trial) = inner else {
+    let mut holds = vec![lh];
+    let mut inner = &lh.inner;
+    while let ScheduleExpr::LimitedHold(lh) = inner.as_ref() {
+        holds.push(lh);
+        inner = &lh.inner;
+    }
+    let ScheduleExpr::TrialBased(trial) = inner.as_ref() else {
         return Ok(None);
     };
-    if trial.params.contains_key("limitedHold") {
+    if holds.len() > 1 || trial.params.contains_key("limitedHold") {
         return Err(config(format!(
             "{} has more than one LH; write one",
             trial.trial_type
         )));
     }
+    let mut trial = trial.clone();
     trial
         .params
         .insert("limitedHold".into(), TrialParam::Float(lh.hold_duration));
@@ -1778,12 +1892,21 @@ fn payload_from_json(value: &JsonValue) -> Result<NumericPayload> {
     })
 }
 
-fn boxed_from_json(map: &Object, key: &str) -> Result<Box<ScheduleExpr>> {
-    Ok(Box::new(expr_from_json(field(map, key)?)?))
+fn expr_from_json(value: &JsonValue) -> Result<ScheduleExpr> {
+    let calls = Trampoline::default();
+    calls.run(read_expr(calls.clone(), value.clone()))
 }
 
-fn expr_from_json(value: &JsonValue) -> Result<ScheduleExpr> {
-    let map = object(value)?;
+/// The schedule inside the one being read.
+async fn read_inner(calls: &Trampoline, value: &JsonValue) -> Result<ScheduleExpr> {
+    calls
+        .enter(Box::pin(read_expr(calls.clone(), value.clone())))
+        .await
+}
+
+async fn read_expr(calls: Trampoline, value: JsonValue) -> Result<ScheduleExpr> {
+    let calls = &calls;
+    let map = object(&value)?;
     let ty = req_string(map, "type")?;
     let mut expr = match ty.as_str() {
         "Atomic" => ScheduleExpr::Atomic(atomic_from_json(map)?),
@@ -1794,22 +1917,22 @@ fn expr_from_json(value: &JsonValue) -> Result<ScheduleExpr> {
                 _ => return Err(malformed("kind")),
             },
         }),
-        "Compound" => ScheduleExpr::Compound(compound_from_json(map)?),
-        "Modifier" => ScheduleExpr::Modifier(modifier_from_json(map)?),
+        "Compound" => ScheduleExpr::Compound(compound_from_json(calls, map).await?),
+        "Modifier" => ScheduleExpr::Modifier(modifier_from_json(calls, map).await?),
         "LimitedHold" => ScheduleExpr::LimitedHold(LimitedHold {
             hold_duration: req_f64(map, "hold_duration")?,
-            inner: boxed_from_json(map, "inner")?,
+            inner: Nested::new(read_inner(calls, field(map, "inner")?).await?),
             time_unit: opt_string(map, "time_unit")?,
         }),
         "SecondOrder" => ScheduleExpr::SecondOrder(SecondOrder {
-            overall: slot_from_json(field(map, "overall")?)?,
-            unit: slot_from_json(field(map, "unit")?)?,
+            overall: slot_from_json(calls, field(map, "overall")?).await?,
+            unit: slot_from_json(calls, field(map, "unit")?).await?,
         }),
         "IdentifierRef" => ScheduleExpr::IdentifierRef(IdentifierRef {
             name: req_string(map, "name")?,
         }),
         "AversiveSchedule" => ScheduleExpr::AversiveSchedule(aversive_from_json(map)?),
-        "TrialBased" | "MTS" => ScheduleExpr::TrialBased(trial_from_json(map, &ty)?),
+        "TrialBased" | "MTS" => ScheduleExpr::TrialBased(trial_from_json(calls, map, &ty).await?),
         "AdjustingSchedule" => {
             let optional = |key: &str| opt(map, key).map(payload_from_json).transpose();
             ScheduleExpr::AdjustingSchedule(AdjustingSchedule {
@@ -1824,7 +1947,7 @@ fn expr_from_json(value: &JsonValue) -> Result<ScheduleExpr> {
             interlock_r0: opt_i64(map, "interlock_R0")?.ok_or_else(|| malformed("interlock_R0"))?,
             interlock_t: payload_from_json(field(map, "interlock_T")?)?,
         }),
-        "AnnotatedSchedule" => expr_from_json(field(map, "expr")?)?,
+        "AnnotatedSchedule" => read_inner(calls, field(map, "expr")?).await?,
         other => return Err(malformed(other)),
     };
 
@@ -1834,7 +1957,7 @@ fn expr_from_json(value: &JsonValue) -> Result<ScheduleExpr> {
         if let Some(hold_duration) = opt_f64(map, "limitedHold")? {
             expr = ScheduleExpr::LimitedHold(LimitedHold {
                 hold_duration,
-                inner: Box::new(expr),
+                inner: Nested::new(expr),
                 time_unit: opt_string(map, "limitedHoldUnit")?,
             });
         }
@@ -1842,7 +1965,7 @@ fn expr_from_json(value: &JsonValue) -> Result<ScheduleExpr> {
     if let Some(timeout) = opt(map, "timeout") {
         let timeout = object(timeout)?;
         expr = ScheduleExpr::TimeoutWrapped(TimeoutWrapped {
-            inner: Box::new(expr),
+            inner: Nested::new(expr),
             timeout: Timeout {
                 duration: req_f64(timeout, "duration")?,
                 duration_unit: opt_string(timeout, "durationUnit")?,
@@ -1856,7 +1979,7 @@ fn expr_from_json(value: &JsonValue) -> Result<ScheduleExpr> {
     if let Some(cost) = opt(map, "responseCost") {
         let cost = object(cost)?;
         expr = ScheduleExpr::ResponseCostWrapped(ResponseCostWrapped {
-            inner: Box::new(expr),
+            inner: Nested::new(expr),
             response_cost: ResponseCost {
                 amount: req_f64(cost, "amount")?,
                 unit: req_string(cost, "unit")?,
@@ -1868,7 +1991,7 @@ fn expr_from_json(value: &JsonValue) -> Result<ScheduleExpr> {
         .map(annotation_from_json)
         .collect::<Result<_>>()?;
     if !annotations.is_empty() {
-        expr = ScheduleExpr::Annotated(Box::new(AnnotatedSchedule { expr, annotations }));
+        expr = ScheduleExpr::Annotated(Nested::new(AnnotatedSchedule { expr, annotations }));
     }
     Ok(expr)
 }
@@ -1892,15 +2015,15 @@ fn atomic_from_json(map: &Object) -> Result<Atomic> {
     })
 }
 
-fn slot_from_json(value: &JsonValue) -> Result<SecondOrderSlot> {
-    match expr_from_json(value)? {
+async fn slot_from_json(calls: &Trampoline, value: &JsonValue) -> Result<SecondOrderSlot> {
+    match read_inner(calls, value).await? {
         ScheduleExpr::Atomic(a) => Ok(SecondOrderSlot::Atomic(a)),
         ScheduleExpr::IdentifierRef(r) => Ok(SecondOrderSlot::Ref(r.name)),
         _ => Err(malformed("second-order slot")),
     }
 }
 
-fn compound_from_json(map: &Object) -> Result<Compound> {
+async fn compound_from_json(calls: &Trampoline, map: &Object) -> Result<Compound> {
     let scalar = |p: &JsonValue| {
         payload_from_json(p).map(|n| CompoundParam {
             value: n.value,
@@ -1940,18 +2063,20 @@ fn compound_from_json(map: &Object) -> Result<Compound> {
             params.insert(key.clone(), param);
         }
     }
+    let combinator = Combinator::from_keyword(&req_string(map, "combinator")?)
+        .ok_or_else(|| malformed("combinator"))?;
+    let mut components = Vec::new();
+    for component in entries(map, "components")? {
+        components.push(read_inner(calls, component).await?);
+    }
     Ok(Compound {
-        combinator: Combinator::from_keyword(&req_string(map, "combinator")?)
-            .ok_or_else(|| malformed("combinator"))?,
-        components: entries(map, "components")?
-            .iter()
-            .map(expr_from_json)
-            .collect::<Result<_>>()?,
+        combinator,
+        components: Nested::new(components),
         params: Some(params).filter(|p| !p.is_empty()),
     })
 }
 
-fn modifier_from_json(map: &Object) -> Result<Modifier> {
+async fn modifier_from_json(calls: &Trampoline, map: &Object) -> Result<Modifier> {
     let kind = match req_string(map, "modifier")?.as_str() {
         "DRL" => ModifierKind::Drl,
         "DRH" => ModifierKind::Drh,
@@ -1963,7 +2088,7 @@ fn modifier_from_json(map: &Object) -> Result<Modifier> {
         _ => return Err(malformed("modifier")),
     };
     let inner = match opt(map, "inner") {
-        Some(inner) => Some(Box::new(expr_from_json(inner)?)),
+        Some(inner) => Some(Nested::new(read_inner(calls, inner).await?)),
         None => None,
     };
     Ok(Modifier {
@@ -2003,7 +2128,7 @@ fn aversive_from_json(map: &Object) -> Result<AversiveSchedule> {
     Ok(AversiveSchedule { kind, params })
 }
 
-fn trial_from_json(map: &Object, ty: &str) -> Result<TrialBased> {
+async fn trial_from_json(calls: &Trampoline, map: &Object, ty: &str) -> Result<TrialBased> {
     // The declaration form MTS(samples=...) nests its parameters.
     let (trial_type, source) = if ty == "MTS" {
         ("MTS".to_string(), object(field(map, "params")?)?)
@@ -2016,7 +2141,7 @@ fn trial_from_json(map: &Object, ty: &str) -> Result<TrialBased> {
             // The node itself and the wrappers around it.
             "type" | "trial_type" | "timeout" | "responseCost" | "annotations" => continue,
             "consequence" | "incorrect" | "falseAlarm" => {
-                TrialParam::Schedule(Box::new(expr_from_json(value)?))
+                TrialParam::Schedule(Nested::new(read_inner(calls, value).await?))
             }
             _ => match value {
                 JsonValue::Int(i) => TrialParam::Int(*i),

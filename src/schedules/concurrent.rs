@@ -70,15 +70,18 @@
 use crate::prelude::*;
 
 use alloc::collections::VecDeque;
+use core::ops::Range;
 
 use crate::schedules::own_reinforcers::OwnReinforcers;
 use crate::{
     constants::TIME_TOL,
     errors::ContingencyError,
-    helpers::checks::{check_event, check_time},
-    schedule::Schedule,
-    schedules::tracked::Tracked,
-    types::{MetaValue, Outcome, Reinforcer, ResponseEvent},
+    schedule::{Schedule, Wake},
+    schedules::table::{
+        as_any, schedule_by_table, At, Counted, Delay, Inside, Labels, Missed, Next, Note, Rule,
+        Table, Takes,
+    },
+    types::{MetaValue, Outcome, Reinforcer},
     Result,
 };
 
@@ -97,34 +100,6 @@ pub enum ChangeoverPunish {
     /// One schedule per `(from, to)` direction; directions without an
     /// entry are not punished.
     Directional(IndexMap<(String, String), Box<dyn Schedule>>),
-}
-
-impl ChangeoverPunish {
-    fn tracked(self) -> TrackedChangeoverPunish {
-        match self {
-            Self::All(s) => TrackedChangeoverPunish::All(Tracked::new(s)),
-            Self::Directional(map) => TrackedChangeoverPunish::Directional(tracked(map)),
-        }
-    }
-}
-
-/// [`ChangeoverPunish`] as held by a [`Concurrent`].
-enum TrackedChangeoverPunish {
-    All(Tracked),
-    Directional(IndexMap<(String, String), Tracked>),
-}
-
-impl TrackedChangeoverPunish {
-    fn schedules_mut(&mut self) -> Vec<&mut Tracked> {
-        match self {
-            Self::All(s) => vec![s],
-            Self::Directional(map) => map.values_mut().collect(),
-        }
-    }
-}
-
-fn tracked<K: core::hash::Hash + Eq>(map: IndexMap<K, Box<dyn Schedule>>) -> IndexMap<K, Tracked> {
-    map.into_iter().map(|(k, s)| (k, Tracked::new(s))).collect()
 }
 
 /// Concurrent schedule with changeover gating (COD + FRCO).
@@ -191,62 +166,95 @@ fn tracked<K: core::hash::Hash + Eq>(map: IndexMap<K, Box<dyn Schedule>>) -> Ind
 /// does not reinforce, tick-side reinforcement is surfaced rather
 /// than consumed.
 pub struct Concurrent {
-    components: IndexMap<String, Tracked>,
+    table: Table,
+}
+
+/// The rule of a [`Concurrent`]. Places: the components, the punishers of
+/// `punish`, the changeover punishers.
+struct Choice {
+    /// The operanda, with their numbers in the table.
+    keys: IndexMap<String, Counted>,
     cod: f64,
     frco: u32,
     cod_directional: Option<IndexMap<(String, String), f64>>,
-    punish: Option<IndexMap<String, Tracked>>,
-    punish_changeover: Option<TrackedChangeoverPunish>,
+    /// For each punisher of `punish`: the component whose responses it takes.
+    punish: Vec<usize>,
+    punish_changeover: Changeovers,
     last_operandum: Option<String>,
     switch_time: Option<f64>,
     active_cod: f64,
     /// Operandum of the FRCO run in progress.
     new_operandum: Option<String>,
     consecutive_new_count: u32,
-    last_now: Option<f64>,
     /// Reinforcers held by the compound (components without a
-    /// [`Schedule::probe_response`]), per operandum, oldest first.
-    pending: IndexMap<String, VecDeque<Reinforcer>>,
+    /// [`Schedule::probe_response`]), per component, oldest first.
+    pending: Vec<VecDeque<Reinforcer>>,
     /// Reinforced tick-side outcomes not delivered yet, oldest first.
     deferred: VecDeque<Outcome>,
     /// The last reinforcers of the components, by their index.
     own: OwnReinforcers,
     /// The components that produced a reinforcer on the current step.
     produced: Vec<usize>,
+    turn: Turn,
+}
+
+/// Which changeovers each changeover punisher takes.
+enum Changeovers {
+    None,
+    /// The one punisher takes all of them.
+    All,
+    /// `(from, to)` of each.
+    Directional(Vec<(String, String)>),
+}
+
+/// The step in progress.
+#[derive(Default)]
+struct Turn {
+    /// The component whose operandum the response is on.
+    hit: Option<usize>,
+    /// The COD holds back the reinforcers of this response.
+    gated: bool,
+    /// It did.
+    held: bool,
+    /// What the component at `hit` said.
+    outcome: Outcome,
+    /// The operandum switched from, when the response confirms a changeover.
+    changeover_from: Option<String>,
+    punishers: Vec<Reinforcer>,
+    changeover_punished: bool,
 }
 
 impl core::fmt::Debug for Concurrent {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let rule: &Choice = self.table.rule();
+        let key = |i: usize| rule.keys.get_index(i).map(|(key, _)| key);
+        let punish: Vec<_> = rule.punish.iter().map(|&i| key(i)).collect();
+        let changeovers = match &rule.punish_changeover {
+            Changeovers::None => None,
+            Changeovers::All => Some(vec![("*".to_string(), "*".to_string())]),
+            Changeovers::Directional(directions) => Some(directions.clone()),
+        };
         f.debug_struct("Concurrent")
-            .field("components", &self.components.keys().collect::<Vec<_>>())
-            .field("cod", &self.cod)
-            .field("frco", &self.frco)
+            .field("components", &rule.keys.keys().collect::<Vec<_>>())
+            .field("cod", &rule.cod)
+            .field("frco", &rule.frco)
             .field(
                 "cod_directional",
-                &self
+                &rule
                     .cod_directional
                     .as_ref()
                     .map(|m| m.keys().collect::<Vec<_>>()),
             )
-            .field(
-                "punish",
-                &self.punish.as_ref().map(|m| m.keys().collect::<Vec<_>>()),
-            )
-            .field(
-                "punish_changeover",
-                &self.punish_changeover.as_ref().map(|c| match c {
-                    TrackedChangeoverPunish::All(_) => vec![("*".to_string(), "*".to_string())],
-                    TrackedChangeoverPunish::Directional(m) => m.keys().cloned().collect(),
-                }),
-            )
-            .field("last_operandum", &self.last_operandum)
-            .field("switch_time", &self.switch_time)
-            .field("active_cod", &self.active_cod)
-            .field("new_operandum", &self.new_operandum)
-            .field("consecutive_new_count", &self.consecutive_new_count)
-            .field("last_now", &self.last_now)
-            .field("pending", &self.pending)
-            .field("deferred", &self.deferred)
+            .field("punish", &punish)
+            .field("punish_changeover", &changeovers)
+            .field("last_operandum", &rule.last_operandum)
+            .field("switch_time", &rule.switch_time)
+            .field("active_cod", &rule.active_cod)
+            .field("new_operandum", &rule.new_operandum)
+            .field("consecutive_new_count", &rule.consecutive_new_count)
+            .field("last_now", &self.table.last_now())
+            .field("pending", &rule.pending)
+            .field("deferred", &rule.deferred)
             .finish()
     }
 }
@@ -353,23 +361,38 @@ impl Concurrent {
             None => None,
         };
 
-        Ok(Self {
-            own: OwnReinforcers::new(components.len()),
-            produced: Vec::new(),
-            components: tracked(components),
+        let n = components.len();
+        let mut inside = Vec::with_capacity(n);
+        let mut keys = IndexMap::default();
+        for (key, component) in components {
+            keys.insert(key, Counted::UNKNOWN);
+            inside.push(Some(component));
+        }
+        let mut takes = Vec::new();
+        for (key, punisher) in punish.into_iter().flatten() {
+            takes.extend(keys.get_index_of(&key));
+            inside.push(Some(punisher));
+        }
+        let rule = Choice {
+            keys,
             cod,
             frco,
             cod_directional,
-            punish: punish.map(tracked),
-            punish_changeover: None,
+            punish: takes,
+            punish_changeover: Changeovers::None,
             last_operandum: None,
             switch_time: None,
             active_cod: cod,
             new_operandum: None,
             consecutive_new_count: 0,
-            last_now: None,
-            pending: IndexMap::default(),
+            pending: vec![VecDeque::new(); n],
             deferred: VecDeque::new(),
+            own: OwnReinforcers::new(n),
+            produced: Vec::new(),
+            turn: Turn::default(),
+        };
+        Ok(Self {
+            table: Table::new(rule, inside),
         })
     }
 
@@ -382,10 +405,6 @@ impl Concurrent {
     /// directional map is treated as no changeover punishment.
     pub fn with_changeover_punishment(mut self, punish: ChangeoverPunish) -> Result<Self> {
         if let ChangeoverPunish::Directional(map) = &punish {
-            if map.is_empty() {
-                self.punish_changeover = None;
-                return Ok(self);
-            }
             for (from_op, to_op) in map.keys() {
                 if from_op == to_op {
                     return Err(ContingencyError::Config(format!(
@@ -393,9 +412,9 @@ impl Concurrent {
                     )));
                 }
                 for op in [from_op, to_op] {
-                    if !self.components.contains_key(op) {
+                    if !self.rule().keys.contains_key(op) {
                         let mut known: Vec<&str> =
-                            self.components.keys().map(|s| s.as_str()).collect();
+                            self.rule().keys.keys().map(|s| s.as_str()).collect();
                         known.sort_unstable();
                         return Err(ContingencyError::Config(format!(
                             "Concurrent changeover punishment references unknown operandum {op:?}; known operanda: {known:?}"
@@ -404,129 +423,120 @@ impl Concurrent {
                 }
             }
         }
-        self.punish_changeover = Some(punish.tracked());
+        let (changeovers, punishers) = match punish {
+            ChangeoverPunish::All(punisher) => (Changeovers::All, vec![punisher]),
+            ChangeoverPunish::Directional(map) if map.is_empty() => (Changeovers::None, vec![]),
+            ChangeoverPunish::Directional(map) => {
+                let (directions, punishers) = map.into_iter().unzip();
+                (Changeovers::Directional(directions), punishers)
+            }
+        };
+        let before = self.rule().keys.len() + self.rule().punish.len();
+        self.table.append(before, punishers);
+        self.table
+            .change(|rule: &mut Choice| rule.punish_changeover = changeovers);
         Ok(self)
+    }
+
+    fn rule(&self) -> &Choice {
+        self.table.rule()
     }
 
     /// The configured changeover delay.
     pub fn cod(&self) -> f64 {
-        self.cod
+        self.rule().cod
     }
 
     /// The configured fixed-ratio changeover.
     pub fn frco(&self) -> u32 {
-        self.frco
+        self.rule().frco
     }
 
     /// The set of component keys in insertion order.
     pub fn keys(&self) -> impl Iterator<Item = &str> {
-        self.components.keys().map(|s| s.as_str())
+        self.rule().keys.keys().map(|s| s.as_str())
+    }
+}
+
+schedule_by_table!(Concurrent);
+
+impl Choice {
+    /// Take what the schedule in `place` said.
+    fn take(&mut self, place: usize, mut out: Outcome) {
+        let n = self.keys.len();
+        let turn = &mut self.turn;
+        if place >= n {
+            // Every punisher that fires on this response adds its magnitude.
+            let punisher = place - n;
+            let (takes, changeover) = match self.punish.get(punisher) {
+                Some(&component) => (turn.hit == Some(component), false),
+                None => (self.takes_changeover(punisher - self.punish.len()), true),
+            };
+            if takes && out.reinforced {
+                self.turn.punishers.extend(out.reinforcer);
+                self.turn.changeover_punished |= changeover;
+            }
+            return;
+        }
+        if turn.hit != Some(place) {
+            if out.reinforced {
+                // A component that is itself a `Concurrent` has named an
+                // operandum of its own.
+                self.deferred.push_back(self.produced_on(out, place));
+                self.produced.push(place);
+            }
+            return;
+        }
+        if out.reinforced && !turn.held {
+            self.produced.push(place);
+            if turn.gated {
+                self.pending[place].extend(out.reinforcer.take());
+                turn.held = true;
+            }
+        }
+        turn.outcome = if turn.held { Outcome::empty() } else { out };
     }
 
-    /// Step `component` with `event` while COD gates its operandum.
-    ///
-    /// For components with a [`Schedule::probe_response`] the response
-    /// is first tried on a clone. If the clone would reinforce, the real
-    /// component only receives a time tick, so the reinforcer stays set
-    /// up (and its next interval or ratio does not start) until the
-    /// first response after the COD. Any other component receives the
-    /// response as usual and a reinforcer it produces is queued in
-    /// `pending[event.operandum]` for later delivery.
-    ///
-    /// Returns `(outcome, held)`.
-    fn step_gated(
-        component: &mut Tracked,
-        pending: &mut IndexMap<String, VecDeque<Reinforcer>>,
-        now: f64,
-        event: &ResponseEvent,
-    ) -> Result<(Outcome, bool)> {
-        if let Some(would_reinforce) = component.probe_response(now, event) {
-            if would_reinforce? {
-                component.step(now, None)?;
-                return Ok((Outcome::empty(), true));
-            }
-            return Ok((component.step(now, Some(event))?, false));
-        }
-        let out = component.step(now, Some(event))?;
-        if out.reinforced {
-            if let Some(reinforcer) = out.reinforcer {
-                pending
-                    .entry(event.operandum.clone())
-                    .or_default()
-                    .push_back(reinforcer);
-                return Ok((Outcome::empty(), true));
+    /// Whether the response of this step goes to the changeover punisher
+    /// at `index`.
+    fn takes_changeover(&self, index: usize) -> bool {
+        let (Some(from), Some(hit)) = (&self.turn.changeover_from, self.turn.hit) else {
+            return false;
+        };
+        match &self.punish_changeover {
+            Changeovers::None => false,
+            Changeovers::All => true,
+            Changeovers::Directional(directions) => {
+                let (from_op, to_op) = &directions[index];
+                from_op == from && self.keys.get_index_of(to_op) == Some(hit)
             }
         }
-        Ok((out, false))
     }
 
-    /// Deliver the oldest reinforcer held by `Concurrent` on
-    /// `operandum`. Called for an ungated response. If the component
+    /// `outcome` with the operandum whose component produced its reinforcer.
+    fn produced_on(&self, outcome: Outcome, component: usize) -> Outcome {
+        outcome.with_meta("operandum", self.key(component))
+    }
+
+    fn key(&self, component: usize) -> MetaValue {
+        let key = self.keys.get_index(component).map(|(key, _)| key.clone());
+        MetaValue::Str(key.unwrap_or_default())
+    }
+
+    /// Deliver the oldest reinforcer held on the operandum of `component`,
+    /// for an ungated response. If the component
     /// reinforced on this response too, that reinforcer joins the back
     /// of the queue, so each response delivers at most one reinforcer.
-    fn deliver_pending(&mut self, operandum: &str, now: f64, outcome: Outcome) -> Outcome {
-        let Some(queue) = self.pending.get_mut(operandum) else {
-            return outcome;
-        };
-        queue.extend(outcome.reinforcer);
-        let held = queue.pop_front().expect("pending queues are never empty");
+    fn deliver_pending(&mut self, component: usize, now: f64, outcome: Outcome) -> Outcome {
+        let queue = &mut self.pending[component];
         if queue.is_empty() {
-            self.pending.shift_remove(operandum);
+            return outcome;
         }
-        Outcome::reinforced(Reinforcer { time: now, ..held })
-    }
-
-    /// Advance all components. Only `event_operandum` receives `event`;
-    /// the rest receive `None`, and a reinforcer they produce joins the
-    /// back of `deferred`. Returns the outcome of the event-matched
-    /// component (empty without an event) and a flag indicating whether
-    /// that component set up a reinforcer which COD is holding back
-    /// (only when `gated`).
-    fn advance_components(
-        &mut self,
-        now: f64,
-        event: Option<&ResponseEvent>,
-        gated: bool,
-    ) -> Result<(Outcome, bool)> {
-        // What earlier steps left over is delivered at `now` at the
-        // earliest.
-        for r in self
-            .deferred
-            .iter_mut()
-            .filter_map(|o| o.reinforcer.as_mut())
-        {
-            r.time = now;
+        queue.extend(outcome.reinforcer);
+        match queue.pop_front() {
+            Some(held) => Outcome::reinforced(Reinforcer { time: now, ..held }),
+            None => Outcome::empty(),
         }
-
-        let mut event_outcome = Outcome::empty();
-        let mut held = false;
-        self.produced.clear();
-        for (index, (key, component)) in self.components.iter_mut().enumerate() {
-            match event.filter(|ev| &ev.operandum == key) {
-                Some(ev) if gated => {
-                    let waiting = self.pending.get(key).map_or(0, VecDeque::len);
-                    (event_outcome, held) =
-                        Self::step_gated(component, &mut self.pending, now, ev)?;
-                    if self.pending.get(key).map_or(0, VecDeque::len) > waiting {
-                        self.produced.push(index);
-                    }
-                }
-                Some(ev) => {
-                    event_outcome = component.step(now, Some(ev))?;
-                    if event_outcome.reinforced {
-                        self.produced.push(index);
-                    }
-                }
-                None => {
-                    let out = component.step(now, None)?;
-                    if out.reinforced {
-                        self.deferred.push_back(produced_on(out, key));
-                        self.produced.push(index);
-                    }
-                }
-            }
-        }
-        Ok((event_outcome, held))
     }
 
     /// Resolve the COD to arm for a switch `from_op -> to_op`. Uses
@@ -540,12 +550,13 @@ impl Concurrent {
         self.cod
     }
 
-    /// Reject a response on an operandum that has no component.
-    fn check_operandum(&self, operandum: &str) -> Result<()> {
-        if self.components.contains_key(operandum) {
-            return Ok(());
+    /// The component on `operandum`. A response on an operandum that has none
+    /// is rejected.
+    fn component_on(&self, operandum: &str) -> Result<usize> {
+        if let Some(component) = self.keys.get_index_of(operandum) {
+            return Ok(component);
         }
-        let mut known: Vec<&str> = self.components.keys().map(|s| s.as_str()).collect();
+        let mut known: Vec<&str> = self.keys.keys().map(|s| s.as_str()).collect();
         known.sort_unstable();
         Err(ContingencyError::Config(format!(
             "Response event references unknown operandum {operandum:?}; \
@@ -611,8 +622,7 @@ impl Concurrent {
         self.active_cod = self.cod;
         self.new_operandum = None;
         self.consecutive_new_count = 0;
-        self.last_now = None;
-        self.pending.clear();
+        self.pending.iter_mut().for_each(VecDeque::clear);
         self.deferred.clear();
         self.own.clear();
     }
@@ -635,107 +645,77 @@ impl Concurrent {
     }
 }
 
-/// `outcome` with the operandum whose component produced its reinforcer. A
-/// component that is itself a `Concurrent` has named one of its own.
-fn produced_on(outcome: Outcome, operandum: &str) -> Outcome {
-    outcome.with_meta("operandum", MetaValue::Str(operandum.to_string()))
-}
-
-impl Concurrent {
-    fn step_components(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
-        if let Some(event) = event {
-            self.check_operandum(&event.operandum)?;
+impl Choice {
+    /// Before any schedule inside is stepped.
+    fn begin(&mut self, at: &mut At<'_>) -> Result<()> {
+        self.turn = Turn::default();
+        let now = at.now;
+        if let Some(event) = at.event() {
+            let operandum = event.operandum.as_str();
+            self.turn.hit = Some(self.component_on(operandum)?);
+            // Update changeover bookkeeping. This happens before gating so
+            // that the response which completes a changeover is itself
+            // covered by the COD window it opens (Catania, 1963).
+            self.turn.changeover_from = self.register_event(operandum, now);
+            self.turn.gated = self.cod_active(operandum, now);
         }
-        self.last_now = Some(now);
+        // What earlier steps left over is delivered at `now` at the earliest.
+        for r in self
+            .deferred
+            .iter_mut()
+            .filter_map(|o| o.reinforcer.as_mut())
+        {
+            r.time = now;
+        }
+        self.produced.clear();
+        Ok(())
+    }
 
-        let Some(event) = event else {
-            // Pure tick: advance every component. A time-based
-            // component may fire; no changeover is involved.
-            self.advance_components(now, None, false)?;
-            // Also advance punishment components' clocks on pure ticks.
-            if let Some(punish) = self.punish.as_mut() {
-                for p in punish.values_mut() {
-                    let _ = p.step(now, None)?;
-                }
-            }
-            if let Some(cp) = self.punish_changeover.as_mut() {
-                for p in cp.schedules_mut() {
-                    let _ = p.step(now, None)?;
-                }
-            }
-            return Ok(self.deferred.pop_front().unwrap_or_default());
+    /// Whether the schedule in `place` receives the response of this step.
+    /// Every other one is stepped with a tick.
+    fn responds(&mut self, place: usize, at: &mut At<'_>) -> Result<bool> {
+        let n = self.keys.len();
+        if place >= n {
+            let punisher = place - n;
+            return Ok(match self.punish.get(punisher) {
+                Some(&component) => self.turn.hit == Some(component),
+                None => self.takes_changeover(punisher - self.punish.len()),
+            });
+        }
+        if self.turn.hit != Some(place) {
+            return Ok(false);
+        }
+        // Under COD, a reinforcer the component would deliver is held until
+        // the first response after the COD (Herrnstein, 1961). A component
+        // that can tell keeps it set up.
+        if self.turn.gated && at.probe(place).transpose()? == Some(true) {
+            self.turn.held = true;
+            return Ok(false);
+        }
+        Ok(true)
+    }
+
+    /// The outcome of the step, once every schedule inside has said its own.
+    fn settle(&mut self, now: f64) -> Outcome {
+        let turn = core::mem::take(&mut self.turn);
+        let Some(hit) = turn.hit else {
+            // Pure tick: a time-based component may have fired.
+            return self.deferred.pop_front().unwrap_or_default();
         };
-
-        let operandum = event.operandum.clone();
-
-        // Update changeover bookkeeping. This happens before gating so
-        // that the response which completes a changeover is itself
-        // covered by the COD window it opens (Catania, 1963).
-        let changeover_from = self.register_event(&operandum, now);
-        let gated = self.cod_active(&operandum, now);
-
-        // Step components; only the matched one sees the event. Under
-        // COD, a reinforcer the matched component would deliver is held
-        // until the first response after the COD (Herrnstein, 1961).
-        let (outcome, held) = self.advance_components(now, Some(event), gated)?;
-        let outcome = if gated {
-            outcome
+        let outcome = if turn.gated {
+            turn.outcome
         } else {
-            self.deliver_pending(&operandum, now, outcome)
+            self.deliver_pending(hit, now, turn.outcome)
         };
-
-        // Advance punishment schedules; only the matched operandum's
-        // punisher receives the event, the rest receive a tick.
-        // A changeover punisher receives the response only when it
-        // confirms a changeover in its direction. Every punisher that
-        // fires on this response adds its magnitude.
-        let mut punishers: Vec<Reinforcer> = Vec::new();
-        if let Some(punish) = self.punish.as_mut() {
-            for (key, p) in punish.iter_mut() {
-                if key == &operandum {
-                    let out = p.step(now, Some(event))?;
-                    if out.reinforced {
-                        punishers.extend(out.reinforcer);
-                    }
-                } else {
-                    let _ = p.step(now, None)?;
-                }
-            }
-        }
-        let mut changeover_punished = false;
-        if let Some(cp) = self.punish_changeover.as_mut() {
-            let mut fire = |p: &mut Tracked, hit: bool| -> Result<()> {
-                if hit {
-                    let out = p.step(now, Some(event))?;
-                    if out.reinforced {
-                        changeover_punished = true;
-                        punishers.extend(out.reinforcer);
-                    }
-                } else {
-                    let _ = p.step(now, None)?;
-                }
-                Ok(())
-            };
-            match cp {
-                TrackedChangeoverPunish::All(p) => fire(p, changeover_from.is_some())?,
-                TrackedChangeoverPunish::Directional(map) => {
-                    for ((from_op, to_op), p) in map.iter_mut() {
-                        let hit = changeover_from.as_deref() == Some(from_op.as_str())
-                            && to_op == &operandum;
-                        fire(p, hit)?;
-                    }
-                }
-            }
-        }
+        let punishers = turn.punishers;
+        let changeover_punished = turn.changeover_punished;
         let punish_outcome: Option<Reinforcer> = punishers.first().map(|first| Reinforcer {
             time: first.time,
             magnitude: punishers.iter().map(|r| r.magnitude).sum(),
             label: first.label.clone(),
         });
 
-        let cod_suppressed = held;
+        let cod_suppressed = turn.held;
         let base_fired = outcome.reinforced;
         let punisher_fired = punish_outcome.is_some();
 
@@ -744,11 +724,12 @@ impl Concurrent {
             // response. A tick-side reinforcer is still delivered, with
             // `cod_suppressed` recording the hold.
             if let Some(tick) = self.deferred.pop_front() {
-                return Ok(tick.with_meta("cod_suppressed", MetaValue::Bool(true)));
+                return tick.with_meta("cod_suppressed", MetaValue::Bool(true));
             }
-            return Ok(Outcome::empty()
-                .with_meta("cod_suppressed", MetaValue::Bool(true))
-                .with_meta("operandum", MetaValue::Str(operandum)));
+            return self.produced_on(
+                Outcome::empty().with_meta("cod_suppressed", MetaValue::Bool(true)),
+                hit,
+            );
         }
 
         if base_fired && punisher_fired {
@@ -771,8 +752,7 @@ impl Concurrent {
                 }),
                 ..Outcome::default()
             };
-            out.meta
-                .insert("operandum".to_string(), MetaValue::Str(operandum));
+            out.meta.insert("operandum".to_string(), self.key(hit));
             out.meta
                 .insert("base_fired".to_string(), MetaValue::Bool(true));
             out.meta
@@ -783,7 +763,7 @@ impl Concurrent {
                 out.meta
                     .insert("changeover_punished".to_string(), MetaValue::Bool(true));
             }
-            return Ok(out);
+            return out;
         }
 
         if punisher_fired {
@@ -797,8 +777,7 @@ impl Concurrent {
                 }),
                 ..Outcome::default()
             };
-            out.meta
-                .insert("operandum".to_string(), MetaValue::Str(operandum));
+            out.meta.insert("operandum".to_string(), self.key(hit));
             out.meta
                 .insert("punisher_fired".to_string(), MetaValue::Bool(true));
             out.meta
@@ -811,178 +790,162 @@ impl Concurrent {
                 out.meta
                     .insert("changeover_punished".to_string(), MetaValue::Bool(true));
             }
-            return Ok(out);
+            return out;
         }
 
         if base_fired {
-            return Ok(produced_on(outcome, &operandum));
+            return self.produced_on(outcome, hit);
         }
-        Ok(self.deferred.pop_front().unwrap_or(outcome))
+        self.deferred.pop_front().unwrap_or(outcome)
     }
 }
 
-impl Schedule for Concurrent {
-    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        let outcome = self.step_components(now, event)?;
+impl Rule for Choice {
+    fn step(&mut self, place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
+        match said {
+            None => self.begin(at)?,
+            Some(out) => self.take(place - 1, out),
+        }
+        let now = at.now;
+        if place < at.len() {
+            let response = at.response;
+            let responds = self.responds(place, at)?;
+            return Ok(Next::Ask(place, now, response.filter(|_| responds)));
+        }
+        let outcome = self.settle(now);
         let punisher_alone = outcome.meta.get("base_fired") == Some(&MetaValue::Bool(false));
         let delivers = match outcome.meta.get("operandum") {
             Some(MetaValue::Str(key)) if outcome.reinforced && !punisher_alone => {
-                self.components.get_index_of(key)
+                self.keys.get_index_of(key)
             }
             _ => None,
         };
         // A reinforcer is presented when it is delivered. The component took
         // that to be when it produced it.
-        for &index in self.produced.iter().filter(|&&i| Some(i) != delivers) {
-            self.components[index].last_reinforcer(now, self.own.since(index, now));
+        for &i in self.produced.iter().filter(|&&i| Some(i) != delivers) {
+            at.say(i, Note::LastReinforcer(now, self.own.since(i, now)));
         }
-        if let Some(index) = delivers {
-            self.own.deliver(index, now);
-            if !self.produced.contains(&index) {
-                self.components[index].last_reinforcer(now, Some(0.0));
+        if let Some(i) = delivers {
+            self.own.deliver(i, now);
+            if !self.produced.contains(&i) {
+                at.say(i, Note::LastReinforcer(now, Some(0.0)));
             }
         }
-        Ok(outcome)
+        at.tell()?;
+        Ok(Next::Say(outcome))
     }
 
-    fn reset(&mut self) {
-        for (_, component) in self.components.iter_mut() {
-            component.reset();
-        }
-        if let Some(punish) = self.punish.as_mut() {
-            for p in punish.values_mut() {
-                p.reset();
+    fn told(&mut self, note: Note, at: &mut At<'_>) {
+        let n = self.keys.len();
+        match note {
+            Note::Reset | Note::Restart { .. } => {
+                self.clear_changeover();
+                at.pass_on(note);
             }
-        }
-        if let Some(cp) = self.punish_changeover.as_mut() {
-            for p in cp.schedules_mut() {
-                p.reset();
+            Note::Activate(now, since) | Note::LastReinforcer(now, since) => {
+                self.own.hear(now, since);
+                for i in 0..at.len() {
+                    let since = if i < n { self.own.since(i, now) } else { since };
+                    let note = match note {
+                        Note::Activate(..) => Note::Activate(now, since),
+                        _ => Note::LastReinforcer(now, since),
+                    };
+                    at.say(i, note);
+                }
             }
-        }
-        self.clear_changeover();
-    }
-
-    fn restart(&mut self, now: f64, _reinforced: bool) {
-        for s in self.components.values_mut() {
-            s.restart(now);
-        }
-        for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
-            s.restart(now);
-        }
-        if let Some(cp) = self.punish_changeover.as_mut() {
-            for s in cp.schedules_mut() {
-                s.restart(now);
+            Note::OtherReinforcer => {
+                self.own.clear();
+                at.pass_on(note);
             }
-        }
-        self.clear_changeover();
-    }
-
-    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        self.own.hear(now, since_reinforcer);
-        for (index, s) in self.components.values_mut().enumerate() {
-            s.activate(now, self.own.since(index, now));
-        }
-        for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
-            s.activate(now, since_reinforcer);
-        }
-        if let Some(cp) = self.punish_changeover.as_mut() {
-            for s in cp.schedules_mut() {
-                s.activate(now, since_reinforcer);
+            Note::StartOver => (0..n).for_each(|i| at.say(i, note)),
+            Note::CancelSetUp(_) => {
+                self.pending.iter_mut().for_each(VecDeque::clear);
+                self.deferred.clear();
+                (0..n).for_each(|i| at.say(i, note));
             }
+            Note::Leave(_) | Note::PassOver(_) => at.pass_on(note),
         }
     }
 
-    fn tells_set_up(&self) -> bool {
-        self.components.values().all(|s| s.tells_set_up())
+    fn wake(&self, _now: f64, inside: &Inside<'_>) -> Wake {
+        if !self.deferred.is_empty() {
+            return Wake::EVERY;
+        }
+        let mut wake = (0..inside.len()).fold(Wake::NEVER, |wake, i| wake.or(inside.wake(i)));
+        let changeovers_count = self.cod > 0.0
+            || self.frco > 0
+            || self.cod_directional.is_some()
+            || !matches!(self.punish_changeover, Changeovers::None);
+        if changeovers_count {
+            wake.after = 1;
+        }
+        wake
     }
 
-    /// Not with a changeover requirement, which can hold the reinforcer for
-    /// a response.
-    fn needs_no_response(&self) -> bool {
-        self.cod == 0.0
-            && self.frco == 0
-            && self.cod_directional.is_none()
-            && self.components.values().any(|s| s.needs_no_response())
+    fn takes(&self, inside: &Inside<'_>) -> Takes {
+        let n = self.keys.len();
+        let mut takes = Takes::NONE;
+        for (i, &number) in self.keys.values().enumerate() {
+            let punishers = self.punish.iter().enumerate().filter(|(_, &c)| c == i);
+            let mut all = core::iter::once(i).chain(punishers.map(|(j, _)| n + j));
+            if all.all(|place| inside.takes(place).has(number)) {
+                takes = takes.with(number);
+            }
+        }
+        takes
+    }
+
+    fn missed(&mut self, place: usize, missed: Missed) -> Option<Missed> {
+        let n = self.keys.len();
+        let component = if place < n {
+            Some(place)
+        } else {
+            self.punish.get(place - n).copied()
+        };
+        let number = component.and_then(|i| self.keys.get_index(i)).map(|k| *k.1);
+        Some(missed.only(number))
+    }
+
+    fn quiet(
+        &self,
+        now: f64,
+        operandum: Option<&str>,
+        _labels: &mut Labels,
+    ) -> Option<(usize, f64)> {
+        let component = self.keys.get_index_of(operandum?)?;
+        Some((component, now))
     }
 
     /// A reinforcer that waits for the next step because another one came
     /// first is on its way too.
-    fn is_delaying(&self) -> bool {
-        !self.deferred.is_empty() || self.components.values().any(|s| s.is_delaying())
-    }
-
-    fn cancel_set_up(&mut self, now: f64) {
-        self.pending.clear();
-        self.deferred.clear();
-        for s in self.components.values_mut() {
-            s.cancel_set_up(now);
+    fn delay(&self, _inside: &Inside<'_>) -> Delay {
+        if self.deferred.is_empty() {
+            Delay::Inside(0..self.keys.len())
+        } else {
+            Delay::Yes
         }
     }
 
-    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
-        self.own.hear(now, since);
-        for (index, s) in self.components.values_mut().enumerate() {
-            s.last_reinforcer(now, self.own.since(index, now));
-        }
-        for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
-            s.last_reinforcer(now, since);
-        }
-        if let Some(cp) = self.punish_changeover.as_mut() {
-            for s in cp.schedules_mut() {
-                s.last_reinforcer(now, since);
-            }
+    /// Not with a changeover requirement, which can hold the reinforcer for
+    /// a response.
+    fn needs_no_response(&self, inside: &Inside<'_>) -> bool {
+        self.cod == 0.0
+            && self.frco == 0
+            && self.cod_directional.is_none()
+            && (0..self.keys.len()).any(|i| inside.needs_no_response(i))
+    }
+
+    fn tells_set_up(&self) -> Option<Range<usize>> {
+        Some(0..self.keys.len())
+    }
+
+    fn number(&mut self, number: &mut dyn FnMut(&str) -> Counted) {
+        for (key, counted) in &mut self.keys {
+            *counted = number(key);
         }
     }
 
-    fn leave(&mut self, now: f64) {
-        for s in self.components.values_mut() {
-            s.leave(now);
-        }
-        for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
-            s.leave(now);
-        }
-        if let Some(cp) = self.punish_changeover.as_mut() {
-            for s in cp.schedules_mut() {
-                s.leave(now);
-            }
-        }
-    }
-
-    fn pass_over(&mut self, now: f64) -> Result<()> {
-        for s in self.components.values_mut() {
-            s.pass_over(now)?;
-        }
-        for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
-            s.pass_over(now)?;
-        }
-        if let Some(cp) = self.punish_changeover.as_mut() {
-            for s in cp.schedules_mut() {
-                s.pass_over(now)?;
-            }
-        }
-        Ok(())
-    }
-
-    fn other_reinforcer(&mut self) {
-        self.own.clear();
-        for s in self.components.values_mut() {
-            s.other_reinforcer();
-        }
-        for s in self.punish.iter_mut().flat_map(|m| m.values_mut()) {
-            s.other_reinforcer();
-        }
-        if let Some(cp) = self.punish_changeover.as_mut() {
-            for s in cp.schedules_mut() {
-                s.other_reinforcer();
-            }
-        }
-    }
-
-    fn start_over(&mut self) {
-        for s in self.components.values_mut() {
-            s.start_over();
-        }
-    }
+    as_any!();
 }
 
 // ---------------------------------------------------------------------
@@ -998,6 +961,7 @@ mod tests {
         ratio::FR,
         time_based::FT,
     };
+    use crate::types::ResponseEvent;
 
     fn make_two(
         left: Box<dyn Schedule>,

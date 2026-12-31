@@ -44,7 +44,7 @@ use alloc::collections::VecDeque;
 use crate::constants::TIME_TOL;
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
-use crate::schedule::Schedule;
+use crate::schedule::{Schedule, Wake};
 use crate::types::{Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
 
@@ -308,6 +308,18 @@ impl Schedule for DRL {
             }
             Some(_) => Ok(Outcome::empty()),
         }
+    }
+
+    fn wake(&self) -> Wake {
+        // Each response starts the interval again.
+        Wake {
+            time: f64::INFINITY,
+            after: 1,
+        }
+    }
+
+    fn missed(&mut self, last: f64, _responses: u64) {
+        self.last_now = Some(last);
     }
 
     fn reset(&mut self) {

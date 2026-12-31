@@ -63,10 +63,13 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
-use crate::helpers::checks::{check_event, check_time};
-use crate::schedule::Schedule;
-use crate::schedules::tracked::Tracked;
-use crate::types::{MetaValue, Outcome, ResponseEvent};
+use core::ops::Range;
+
+use crate::schedule::{Schedule, Wake};
+use crate::schedules::table::{
+    as_any, schedule_by_table, At, Delay, Inside, Labels, Missed, Next, Note, Rule, Table, Takes,
+};
+use crate::types::{MetaValue, Outcome};
 use crate::Result;
 
 /// Alternative compound schedule of two components (whichever-first).
@@ -83,9 +86,12 @@ use crate::Result;
 /// Ferster, C. B., & Skinner, B. F. (1957). *Schedules of
 /// reinforcement*. Appleton-Century-Crofts.
 pub struct Alternative {
-    first: Tracked,
-    second: Tracked,
-    last_now: Option<f64>,
+    table: Table,
+}
+
+/// Places: the first component, the second.
+struct Either {
+    first: Outcome,
 }
 
 impl Alternative {
@@ -93,117 +99,90 @@ impl Alternative {
     ///
     /// `first` wins on simultaneous satisfaction.
     pub fn new(first: Box<dyn Schedule>, second: Box<dyn Schedule>) -> Self {
+        let rule = Either {
+            first: Outcome::empty(),
+        };
         Self {
-            first: Tracked::new(first),
-            second: Tracked::new(second),
-            last_now: None,
+            table: Table::new(rule, vec![Some(first), Some(second)]),
         }
     }
 }
 
-impl Schedule for Alternative {
-    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
-        self.last_now = Some(now);
+schedule_by_table!(Alternative);
 
+impl Rule for Either {
+    fn step(&mut self, place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
         // Forward the same (now, event) to both components so each
         // maintains its own state independently.
-        let first_outcome = self.first.step(now, event)?;
-        let second_outcome = self.second.step(now, event)?;
-
-        if first_outcome.reinforced {
-            self.first.restart(now);
-            self.second.restart(now);
-            self.second.other_reinforcer();
-            let mut out = Outcome {
-                reinforced: true,
-                reinforcer: first_outcome.reinforcer,
-                ..Outcome::default()
-            };
-            out.meta.insert(
-                "alternative_winner".to_string(),
-                MetaValue::Str("first".to_string()),
-            );
-            return Ok(out);
-        }
-        if second_outcome.reinforced {
-            self.first.restart(now);
-            self.second.restart(now);
-            self.first.other_reinforcer();
-            let mut out = Outcome {
-                reinforced: true,
-                reinforcer: second_outcome.reinforcer,
-                ..Outcome::default()
-            };
-            out.meta.insert(
-                "alternative_winner".to_string(),
-                MetaValue::Str("second".to_string()),
-            );
-            return Ok(out);
-        }
-        Ok(Outcome::empty())
+        let second = match (place, said) {
+            (1, Some(first)) => {
+                self.first = first;
+                return Ok(at.ask(1));
+            }
+            (_, Some(second)) => second,
+            _ => return Ok(at.ask(0)),
+        };
+        let first = core::mem::take(&mut self.first);
+        let (winner, name, other) = if first.reinforced {
+            (first, "first", 1)
+        } else if second.reinforced {
+            (second, "second", 0)
+        } else {
+            return Ok(Next::Say(Outcome::empty()));
+        };
+        at.restart_all(at.now, 1);
+        at.say(other, Note::OtherReinforcer);
+        at.tell_later()?;
+        let out = Outcome {
+            reinforced: true,
+            reinforcer: winner.reinforcer,
+            ..Outcome::default()
+        };
+        Ok(Next::Say(out.with_meta(
+            "alternative_winner",
+            MetaValue::Str(name.to_string()),
+        )))
     }
 
-    fn reset(&mut self) {
-        self.first.reset();
-        self.second.reset();
-        self.last_now = None;
+    fn told(&mut self, note: Note, at: &mut At<'_>) {
+        at.pass_on(note);
     }
 
-    fn restart(&mut self, now: f64, _reinforced: bool) {
-        self.first.restart(now);
-        self.second.restart(now);
-        self.last_now = None;
+    fn wake(&self, _now: f64, inside: &Inside<'_>) -> Wake {
+        inside.wake(0).or(inside.wake(1))
     }
 
-    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        self.first.activate(now, since_reinforcer);
-        self.second.activate(now, since_reinforcer);
+    fn takes(&self, inside: &Inside<'_>) -> Takes {
+        inside.takes(0).and(inside.takes(1))
     }
 
-    fn tells_set_up(&self) -> bool {
-        self.first.tells_set_up() && self.second.tells_set_up()
+    fn missed(&mut self, _place: usize, missed: Missed) -> Option<Missed> {
+        Some(missed)
+    }
+
+    fn quiet(
+        &self,
+        _now: f64,
+        _operandum: Option<&str>,
+        _labels: &mut Labels,
+    ) -> Option<(usize, f64)> {
+        None
+    }
+
+    fn delay(&self, _inside: &Inside<'_>) -> Delay {
+        Delay::Inside(0..2)
     }
 
     /// One component that needs none is enough.
-    fn needs_no_response(&self) -> bool {
-        self.first.needs_no_response() || self.second.needs_no_response()
+    fn needs_no_response(&self, inside: &Inside<'_>) -> bool {
+        inside.needs_no_response(0) || inside.needs_no_response(1)
     }
 
-    fn is_delaying(&self) -> bool {
-        self.first.is_delaying() || self.second.is_delaying()
+    fn tells_set_up(&self) -> Option<Range<usize>> {
+        Some(0..2)
     }
 
-    fn cancel_set_up(&mut self, now: f64) {
-        self.first.cancel_set_up(now);
-        self.second.cancel_set_up(now);
-    }
-
-    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
-        self.first.last_reinforcer(now, since);
-        self.second.last_reinforcer(now, since);
-    }
-
-    fn leave(&mut self, now: f64) {
-        self.first.leave(now);
-        self.second.leave(now);
-    }
-
-    fn pass_over(&mut self, now: f64) -> Result<()> {
-        self.first.pass_over(now)?;
-        self.second.pass_over(now)
-    }
-
-    fn other_reinforcer(&mut self) {
-        self.first.other_reinforcer();
-        self.second.other_reinforcer();
-    }
-
-    fn start_over(&mut self) {
-        self.first.start_over();
-        self.second.start_over();
-    }
+    as_any!();
 }
 
 #[cfg(test)]
@@ -211,6 +190,7 @@ mod tests {
     use super::*;
     use crate::errors::ContingencyError;
     use crate::schedules::{Conjunctive, LimitedHold, FI, FR, FT, RI, VI};
+    use crate::types::ResponseEvent;
 
     fn respond(s: &mut Alternative, now: f64) -> Outcome {
         let ev = ResponseEvent::new(now);

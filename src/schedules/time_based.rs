@@ -108,7 +108,7 @@ use crate::{
     errors::ContingencyError,
     helpers::checks::{check_event, check_time},
     helpers::fleshler_hoffman::{check_intervals, generate_intervals},
-    schedule::Schedule,
+    schedule::{Schedule, Wake},
     types::{Outcome, Reinforcer, ResponseEvent},
     Result,
 };
@@ -201,6 +201,18 @@ struct IntervalClock {
 }
 
 impl IntervalClock {
+    /// [`Schedule::wake`] with an interval of `interval` in progress.
+    fn wake(&self, interval: f64) -> Wake {
+        // The first step starts the clock.
+        let Some(start) = self.start else {
+            return Wake::EVERY;
+        };
+        Wake {
+            time: (start + interval).max(self.busy_until.unwrap_or(f64::NEG_INFINITY)),
+            after: u64::MAX,
+        }
+    }
+
     fn configured(timing: Timing, reinforcer_duration: f64) -> Result<Self> {
         if !reinforcer_duration.is_finite() || reinforcer_duration < 0.0 {
             return Err(ContingencyError::Config(format!(
@@ -473,6 +485,15 @@ impl Schedule for FT {
         Ok(Outcome::reinforced(Reinforcer::at(now)))
     }
 
+    fn wake(&self) -> Wake {
+        self.clock.wake(self.interval)
+    }
+
+    fn missed(&mut self, last: f64, _responses: u64) {
+        self.last_now = Some(last);
+        self.clock.mark = last;
+    }
+
     fn reset(&mut self) {
         self.clock.reset();
         self.last_now = None;
@@ -692,6 +713,15 @@ impl Schedule for VT {
         Ok(Outcome::reinforced(Reinforcer::at(now)))
     }
 
+    fn wake(&self) -> Wake {
+        self.clock.wake(self.required)
+    }
+
+    fn missed(&mut self, last: f64, _responses: u64) {
+        self.last_now = Some(last);
+        self.clock.mark = last;
+    }
+
     fn reset(&mut self) {
         self.master_rng = PyRandom::from_optional_seed(self.master_seed);
         self.clock.reset();
@@ -880,6 +910,15 @@ impl Schedule for RT {
         Ok(Outcome::reinforced(Reinforcer::at(now)))
     }
 
+    fn wake(&self) -> Wake {
+        self.clock.wake(self.required)
+    }
+
+    fn missed(&mut self, last: f64, _responses: u64) {
+        self.last_now = Some(last);
+        self.clock.mark = last;
+    }
+
     fn reset(&mut self) {
         self.current_rng = self.initial_rng.clone();
         self.required = Self::draw_interval(&mut self.current_rng, self.mean);
@@ -972,6 +1011,14 @@ impl Schedule for EXT {
         check_event(now, event)?;
         self.last_now = Some(now);
         Ok(Outcome::empty())
+    }
+
+    fn wake(&self) -> Wake {
+        Wake::NEVER
+    }
+
+    fn missed(&mut self, last: f64, _responses: u64) {
+        self.last_now = Some(last);
     }
 
     fn reset(&mut self) {

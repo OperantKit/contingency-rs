@@ -36,7 +36,7 @@ use crate::helpers::py_random::PyRandom;
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
 use crate::helpers::fleshler_hoffman::{check_ratios, generate_ratios};
-use crate::schedule::{probe_on_clone, Schedule};
+use crate::schedule::{probe_on_clone, Schedule, Wake};
 use crate::types::{Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
 
@@ -99,6 +99,18 @@ impl Schedule for FR {
             return Ok(Outcome::reinforced(Reinforcer::at(now)));
         }
         Ok(Outcome::empty())
+    }
+
+    fn wake(&self) -> Wake {
+        Wake {
+            time: f64::INFINITY,
+            after: self.n - self.count,
+        }
+    }
+
+    fn missed(&mut self, last: f64, responses: u64) {
+        self.count += responses;
+        self.last_now = Some(last);
     }
 
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {
@@ -263,6 +275,18 @@ impl Schedule for VR {
         Ok(Outcome::empty())
     }
 
+    fn wake(&self) -> Wake {
+        Wake {
+            time: f64::INFINITY,
+            after: self.requirement.saturating_sub(self.count).max(1),
+        }
+    }
+
+    fn missed(&mut self, last: f64, responses: u64) {
+        self.count += responses;
+        self.last_now = Some(last);
+    }
+
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {
         probe_on_clone(self, now, event)
     }
@@ -360,6 +384,18 @@ impl Schedule for RR {
             return Ok(Outcome::reinforced(Reinforcer::at(now)));
         }
         Ok(Outcome::empty())
+    }
+
+    fn wake(&self) -> Wake {
+        // Each response draws.
+        Wake {
+            time: f64::INFINITY,
+            after: 1,
+        }
+    }
+
+    fn missed(&mut self, last: f64, _responses: u64) {
+        self.last_now = Some(last);
     }
 
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {

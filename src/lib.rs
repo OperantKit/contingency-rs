@@ -28,6 +28,7 @@ pub mod errors;
 pub mod helpers;
 #[cfg(feature = "std")]
 pub mod hw;
+mod json;
 mod math;
 pub mod prelude;
 pub mod respondent;
@@ -43,7 +44,7 @@ pub mod spec;
 pub mod types;
 
 pub use builder::ScheduleBuilder;
-pub use spec::from_spec;
+pub use spec::{from_spec, from_spec_str};
 
 #[cfg(feature = "python")]
 pub mod python;

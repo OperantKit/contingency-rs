@@ -21,10 +21,11 @@ use alloc::collections::BTreeMap;
 
 use crate::constants::TIME_TOL;
 use crate::errors::ContingencyError;
-use crate::helpers::checks::{check_event, check_time};
-use crate::schedule::Schedule;
-use crate::schedules::tracked::Tracked;
-use crate::types::{MetaValue, Outcome, ResponseEvent};
+use crate::schedule::{Schedule, Wake};
+use crate::schedules::table::{
+    as_any, early, schedule_by_table, At, Inside, Labels, Missed, Next, Note, Rule, Table, Takes,
+};
+use crate::types::{MetaValue, Outcome};
 use crate::Result;
 
 /// Timeout (TO) wrapper.
@@ -40,20 +41,24 @@ use crate::Result;
 /// aversive event? A review of the experimental evidence.
 /// *Psychological Bulletin*, 64(6), 428-441.
 pub struct Timeout {
-    inner: Tracked,
+    table: Table,
+}
+
+/// Places: the wrapped schedule.
+struct Window {
     duration: f64,
     reset_on_response: bool,
     timeout_ends: Option<f64>,
-    last_now: Option<f64>,
 }
 
 impl core::fmt::Debug for Timeout {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let rule: &Window = self.table.rule();
         f.debug_struct("Timeout")
-            .field("duration", &self.duration)
-            .field("reset_on_response", &self.reset_on_response)
-            .field("timeout_ends", &self.timeout_ends)
-            .field("last_now", &self.last_now)
+            .field("duration", &rule.duration)
+            .field("reset_on_response", &rule.reset_on_response)
+            .field("timeout_ends", &rule.timeout_ends)
+            .field("last_now", &self.table.last_now())
             .finish()
     }
 }
@@ -70,68 +75,104 @@ impl Timeout {
                 "Timeout requires duration > 0, got {duration}"
             )));
         }
-        Ok(Self {
-            inner: Tracked::new(inner),
+        let rule = Window {
             duration,
             reset_on_response,
             timeout_ends: None,
-            last_now: None,
+        };
+        Ok(Self {
+            table: Table::new(rule, vec![Some(inner)]),
         })
     }
 
     /// The configured timeout duration.
     pub fn duration(&self) -> f64 {
-        self.duration
+        self.table.rule::<Window>().duration
     }
 
     /// Whether a response during the timeout restarts its clock.
     pub fn reset_on_response(&self) -> bool {
-        self.reset_on_response
+        self.table.rule::<Window>().reset_on_response
     }
 
     /// Whether the wrapper is currently in a timeout window.
     pub fn in_timeout(&self) -> bool {
-        self.timeout_ends.is_some()
+        self.table.rule::<Window>().timeout_ends.is_some()
     }
 }
 
-impl Schedule for Timeout {
-    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
-        self.last_now = Some(now);
+schedule_by_table!(Timeout);
 
-        // Clear the timeout if the clock has advanced past its end.
-        if let Some(ends) = self.timeout_ends {
-            if now + TIME_TOL >= ends {
+impl Rule for Window {
+    fn step(&mut self, _place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
+        let now = at.now;
+        let Some(outcome) = said else {
+            // Clear the timeout if the clock has advanced past its end.
+            if self.timeout_ends.is_some_and(|ends| now + TIME_TOL >= ends) {
                 self.timeout_ends = None;
             }
-        }
-
-        // Still in timeout: optionally extend on response, never step inner.
-        if self.timeout_ends.is_some() {
-            if event.is_some() && self.reset_on_response {
+            if self.timeout_ends.is_none() {
+                return Ok(at.ask(0));
+            }
+            // Still in timeout: optionally extend on response, never step
+            // inner.
+            if at.response.is_some() && self.reset_on_response {
                 self.timeout_ends = Some(now + self.duration);
             }
-            let mut out = Outcome::empty();
-            out.meta
-                .insert("timeout_active".to_string(), MetaValue::Bool(true));
-            return Ok(out);
+            return Ok(Next::Say(
+                Outcome::empty().with_meta("timeout_active", MetaValue::Bool(true)),
+            ));
+        };
+        if !outcome.reinforced {
+            return Ok(Next::Say(outcome));
         }
+        self.timeout_ends = Some(now + self.duration);
+        Ok(Next::Say(
+            outcome.with_meta("timeout_started", MetaValue::Bool(true)),
+        ))
+    }
 
-        // Not in timeout — step the inner schedule normally.
-        let outcome = self.inner.step(now, event)?;
-        if outcome.reinforced {
-            self.timeout_ends = Some(now + self.duration);
-            let mut meta = outcome.meta;
-            meta.insert("timeout_started".to_string(), MetaValue::Bool(true));
-            return Ok(Outcome {
-                reinforced: true,
-                reinforcer: outcome.reinforcer,
-                meta,
-            });
+    fn told(&mut self, note: Note, at: &mut At<'_>) {
+        match note {
+            Note::Reset | Note::Restart { .. } => self.timeout_ends = None,
+            Note::CancelSetUp(_) => return,
+            _ => {}
         }
-        Ok(outcome)
+        at.pass_on(note);
+    }
+
+    fn wake(&self, _now: f64, inside: &Inside<'_>) -> Wake {
+        match self.timeout_ends {
+            None => inside.wake(0),
+            Some(ends) => Wake {
+                time: early(ends),
+                after: if self.reset_on_response { 1 } else { u64::MAX },
+            },
+        }
+    }
+
+    fn takes(&self, inside: &Inside<'_>) -> Takes {
+        match self.timeout_ends {
+            None => inside.takes(0),
+            Some(_) => Takes::ALL,
+        }
+    }
+
+    fn missed(&mut self, _place: usize, missed: Missed) -> Option<Missed> {
+        self.timeout_ends.is_none().then_some(missed)
+    }
+
+    fn quiet(
+        &self,
+        now: f64,
+        _operandum: Option<&str>,
+        labels: &mut Labels,
+    ) -> Option<(usize, f64)> {
+        if self.timeout_ends.is_none() {
+            return Some((0, now));
+        }
+        labels.add("timeout_active", || MetaValue::Bool(true));
+        None
     }
 
     fn state(&self) -> BTreeMap<String, MetaValue> {
@@ -143,47 +184,14 @@ impl Schedule for Timeout {
         state
     }
 
-    fn reset(&mut self) {
-        self.inner.reset();
-        self.timeout_ends = None;
-        self.last_now = None;
-    }
-
-    fn restart(&mut self, now: f64, _reinforced: bool) {
-        self.inner.restart(now);
-        self.timeout_ends = None;
-        self.last_now = None;
-    }
-
-    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        self.inner.activate(now, since_reinforcer);
-    }
-
-    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
-        self.inner.last_reinforcer(now, since);
-    }
-
-    fn leave(&mut self, now: f64) {
-        self.inner.leave(now);
-    }
-
-    fn pass_over(&mut self, now: f64) -> Result<()> {
-        self.inner.pass_over(now)
-    }
-
-    fn other_reinforcer(&mut self) {
-        self.inner.other_reinforcer();
-    }
-
-    fn start_over(&mut self) {
-        self.inner.start_over();
-    }
+    as_any!();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::schedules::FR;
+    use crate::types::ResponseEvent;
 
     fn respond<S: Schedule>(s: &mut S, now: f64) -> Outcome {
         let ev = ResponseEvent::new(now);

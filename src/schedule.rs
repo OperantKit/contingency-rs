@@ -15,6 +15,38 @@ use alloc::collections::BTreeMap;
 use crate::types::MetaValue;
 use crate::{Outcome, ResponseEvent, Result};
 
+/// When a step can do more than pass the time ([`Schedule::wake`]).
+#[derive(Clone, Copy, Debug, PartialEq)]
+pub struct Wake {
+    /// Not before this time on the schedule's clock, unless `after` says so.
+    pub time: f64,
+    /// Not before so many more responses, unless `time` says so.
+    pub after: u64,
+}
+
+/// cbindgen:ignore
+impl Wake {
+    /// Every step has to be taken.
+    pub const EVERY: Self = Self {
+        time: f64::NEG_INFINITY,
+        after: 1,
+    };
+    /// No step does more than pass the time.
+    pub const NEVER: Self = Self {
+        time: f64::INFINITY,
+        after: u64::MAX,
+    };
+
+    /// When the first of two schedules wakes.
+    #[must_use]
+    pub fn or(self, other: Self) -> Self {
+        Self {
+            time: self.time.min(other.time),
+            after: self.after.min(other.after),
+        }
+    }
+}
+
 /// A reinforcement schedule.
 ///
 /// # Thread safety
@@ -36,6 +68,38 @@ pub trait Schedule: Send {
     /// - The returned `Outcome` obeys the invariant that `reinforced`
     ///   iff `reinforcer.is_some()`.
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome>;
+
+    /// [`Schedule::step`], but `None` when nothing happened at the step.
+    ///
+    /// The compound schedules answer `None` without building the
+    /// [`Outcome`] whose `meta` would only say where they stand.
+    fn advance(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Option<Outcome>> {
+        self.step(now, event).map(Some)
+    }
+
+    /// When a step can do more than pass the time.
+    ///
+    /// Until then every step returns [`Outcome::empty`] and changes nothing
+    /// but the time and the number of responses, so an enclosing compound
+    /// leaves the steps out and tells their number to [`Schedule::missed`]
+    /// before it calls any other method. The answer holds until the next
+    /// call of a method that takes `&mut self`. A time that is too early
+    /// costs a step; one that is too late loses a reinforcer. The default,
+    /// [`Wake::EVERY`], is right for every schedule.
+    fn wake(&self) -> Wake {
+        Wake::EVERY
+    }
+
+    /// Take account of steps that an enclosing compound left out because of
+    /// [`Schedule::wake`]: the last of them was at `last`, and `responses`
+    /// of them carried a response.
+    fn missed(&mut self, _last: f64, _responses: u64) {}
+
+    /// The rows of a compound schedule, which is of no use afterwards.
+    #[doc(hidden)]
+    fn take_table(&mut self) -> Option<crate::schedules::table::Table> {
+        None
+    }
 
     /// Return the schedule to its post-construction state.
     fn reset(&mut self);
@@ -244,6 +308,22 @@ pub trait ArmableSchedule: Schedule {
 impl<T: Schedule + ?Sized> Schedule for Box<T> {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
         (**self).step(now, event)
+    }
+
+    fn advance(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Option<Outcome>> {
+        (**self).advance(now, event)
+    }
+
+    fn wake(&self) -> Wake {
+        (**self).wake()
+    }
+
+    fn missed(&mut self, last: f64, responses: u64) {
+        (**self).missed(last, responses)
+    }
+
+    fn take_table(&mut self) -> Option<crate::schedules::table::Table> {
+        (**self).take_table()
     }
 
     fn reset(&mut self) {

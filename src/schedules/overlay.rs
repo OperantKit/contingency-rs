@@ -25,168 +25,168 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
-use crate::helpers::checks::{check_event, check_time};
-use crate::schedule::Schedule;
-use crate::schedules::tracked::Tracked;
-use crate::types::{MetaValue, Outcome, Reinforcer, ResponseEvent};
+use core::ops::Range;
+
+use crate::schedule::{Schedule, Wake};
+use crate::schedules::table::{
+    as_any, schedule_by_table, At, Delay, Inside, Labels, Missed, Next, Note, Rule, Table, Takes,
+};
+use crate::types::{MetaValue, Outcome, Reinforcer};
 use crate::Result;
 
 /// Overlay (punishment overlay) compound schedule.
 pub struct Overlay {
-    base: Tracked,
-    punisher: Tracked,
-    last_now: Option<f64>,
+    table: Table,
+}
+
+/// Places: the base schedule, the punisher.
+struct Overlaid {
+    base: Outcome,
 }
 
 impl Overlay {
     /// Construct an overlay of `base` and `punisher`.
     pub fn new(base: Box<dyn Schedule>, punisher: Box<dyn Schedule>) -> Result<Self> {
+        let rule = Overlaid {
+            base: Outcome::empty(),
+        };
         Ok(Self {
-            base: Tracked::new(base),
-            punisher: Tracked::new(punisher),
-            last_now: None,
+            table: Table::new(rule, vec![Some(base), Some(punisher)]),
         })
     }
 }
 
-impl Schedule for Overlay {
-    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
-        self.last_now = Some(now);
+schedule_by_table!(Overlay);
 
-        let base_outcome = self.base.step(now, event)?;
-        let punisher_outcome = self.punisher.step(now, event)?;
-
-        let base_fired = base_outcome.reinforced;
-        let punisher_fired = punisher_outcome.reinforced;
-
-        if !base_fired && !punisher_fired {
-            return Ok(Outcome::empty());
+impl Rule for Overlaid {
+    fn step(&mut self, place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
+        match (place, said) {
+            (1, Some(base)) => {
+                self.base = base;
+                Ok(at.ask(1))
+            }
+            (_, Some(punisher)) => Ok(Next::Say(combine(
+                core::mem::take(&mut self.base),
+                punisher,
+            ))),
+            _ => Ok(at.ask(0)),
         }
+    }
 
-        if base_fired && !punisher_fired {
-            let mut out = Outcome {
-                reinforced: true,
-                reinforcer: base_outcome.reinforcer,
-                ..Outcome::default()
-            };
-            out.meta
-                .insert("base_fired".to_string(), MetaValue::Bool(true));
-            out.meta
-                .insert("punisher_fired".to_string(), MetaValue::Bool(false));
-            return Ok(out);
+    fn told(&mut self, note: Note, at: &mut At<'_>) {
+        match note {
+            Note::StartOver | Note::CancelSetUp(_) => at.say(0, note),
+            note => at.pass_on(note),
         }
+    }
 
-        if punisher_fired && !base_fired {
-            let p = punisher_outcome
-                .reinforcer
-                .expect("punisher reinforced but no reinforcer");
-            let mut out = Outcome {
-                reinforced: true,
-                reinforcer: Some(Reinforcer {
-                    time: p.time,
-                    magnitude: -p.magnitude,
-                    label: "SR-".to_string(),
-                }),
-                ..Outcome::default()
-            };
-            out.meta
-                .insert("base_fired".to_string(), MetaValue::Bool(false));
-            out.meta
-                .insert("punisher_fired".to_string(), MetaValue::Bool(true));
-            return Ok(out);
-        }
+    fn wake(&self, _now: f64, inside: &Inside<'_>) -> Wake {
+        inside.wake(0).or(inside.wake(1))
+    }
 
-        // Both fired — surface a compound outcome with net magnitude.
-        let b = base_outcome
-            .reinforcer
-            .expect("base reinforced but no reinforcer");
-        let p = punisher_outcome
-            .reinforcer
-            .expect("punisher reinforced but no reinforcer");
-        let net = b.magnitude - p.magnitude;
-        let label = if net > 0.0 {
-            "SR+"
-        } else if net < 0.0 {
-            "SR-"
-        } else {
-            "SR0"
-        };
+    fn takes(&self, inside: &Inside<'_>) -> Takes {
+        inside.takes(0).and(inside.takes(1))
+    }
+
+    fn missed(&mut self, _place: usize, missed: Missed) -> Option<Missed> {
+        Some(missed)
+    }
+
+    fn quiet(
+        &self,
+        _now: f64,
+        _operandum: Option<&str>,
+        _labels: &mut Labels,
+    ) -> Option<(usize, f64)> {
+        None
+    }
+
+    fn delay(&self, _inside: &Inside<'_>) -> Delay {
+        Delay::Inside(0..1)
+    }
+
+    fn needs_no_response(&self, inside: &Inside<'_>) -> bool {
+        inside.needs_no_response(0)
+    }
+
+    fn tells_set_up(&self) -> Option<Range<usize>> {
+        Some(0..1)
+    }
+
+    as_any!();
+}
+
+/// The outcome of a step at which the two said this.
+fn combine(base: Outcome, punisher: Outcome) -> Outcome {
+    let base_fired = base.reinforced;
+    let punisher_fired = punisher.reinforced;
+
+    if !base_fired && !punisher_fired {
+        return Outcome::empty();
+    }
+
+    if base_fired && !punisher_fired {
         let mut out = Outcome {
             reinforced: true,
-            reinforcer: Some(Reinforcer {
-                time: b.time,
-                magnitude: net,
-                label: label.to_string(),
-            }),
+            reinforcer: base.reinforcer,
             ..Outcome::default()
         };
         out.meta
             .insert("base_fired".to_string(), MetaValue::Bool(true));
         out.meta
-            .insert("punisher_fired".to_string(), MetaValue::Bool(true));
+            .insert("punisher_fired".to_string(), MetaValue::Bool(false));
+        return out;
+    }
+
+    if punisher_fired && !base_fired {
+        let p = punisher
+            .reinforcer
+            .expect("punisher reinforced but no reinforcer");
+        let mut out = Outcome {
+            reinforced: true,
+            reinforcer: Some(Reinforcer {
+                time: p.time,
+                magnitude: -p.magnitude,
+                label: "SR-".to_string(),
+            }),
+            ..Outcome::default()
+        };
         out.meta
-            .insert("net_magnitude".to_string(), MetaValue::Float(net));
-        Ok(out)
+            .insert("base_fired".to_string(), MetaValue::Bool(false));
+        out.meta
+            .insert("punisher_fired".to_string(), MetaValue::Bool(true));
+        return out;
     }
 
-    fn reset(&mut self) {
-        self.base.reset();
-        self.punisher.reset();
-        self.last_now = None;
-    }
-
-    fn restart(&mut self, now: f64, _reinforced: bool) {
-        self.base.restart(now);
-        self.punisher.restart(now);
-        self.last_now = None;
-    }
-
-    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        self.base.activate(now, since_reinforcer);
-        self.punisher.activate(now, since_reinforcer);
-    }
-
-    fn tells_set_up(&self) -> bool {
-        self.base.tells_set_up()
-    }
-
-    fn needs_no_response(&self) -> bool {
-        self.base.needs_no_response()
-    }
-
-    fn is_delaying(&self) -> bool {
-        self.base.is_delaying()
-    }
-
-    fn cancel_set_up(&mut self, now: f64) {
-        self.base.cancel_set_up(now);
-    }
-
-    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
-        self.base.last_reinforcer(now, since);
-        self.punisher.last_reinforcer(now, since);
-    }
-
-    fn leave(&mut self, now: f64) {
-        self.base.leave(now);
-        self.punisher.leave(now);
-    }
-
-    fn pass_over(&mut self, now: f64) -> Result<()> {
-        self.base.pass_over(now)?;
-        self.punisher.pass_over(now)
-    }
-
-    fn other_reinforcer(&mut self) {
-        self.base.other_reinforcer();
-        self.punisher.other_reinforcer();
-    }
-
-    fn start_over(&mut self) {
-        self.base.start_over();
-    }
+    // Both fired — surface a compound outcome with net magnitude.
+    let b = base.reinforcer.expect("base reinforced but no reinforcer");
+    let p = punisher
+        .reinforcer
+        .expect("punisher reinforced but no reinforcer");
+    let net = b.magnitude - p.magnitude;
+    let label = if net > 0.0 {
+        "SR+"
+    } else if net < 0.0 {
+        "SR-"
+    } else {
+        "SR0"
+    };
+    let mut out = Outcome {
+        reinforced: true,
+        reinforcer: Some(Reinforcer {
+            time: b.time,
+            magnitude: net,
+            label: label.to_string(),
+        }),
+        ..Outcome::default()
+    };
+    out.meta
+        .insert("base_fired".to_string(), MetaValue::Bool(true));
+    out.meta
+        .insert("punisher_fired".to_string(), MetaValue::Bool(true));
+    out.meta
+        .insert("net_magnitude".to_string(), MetaValue::Float(net));
+    out
 }
 
 #[cfg(test)]
@@ -194,7 +194,9 @@ mod tests {
     use super::*;
     use crate::constants::TIME_TOL;
     use crate::errors::ContingencyError;
+    use crate::helpers::checks::{check_event, check_time};
     use crate::schedules::{EXT, FR};
+    use crate::types::ResponseEvent;
 
     /// Minimal Schedule that fires exactly once at `fire_at`, with
     /// configurable magnitude and label.

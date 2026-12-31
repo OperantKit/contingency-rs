@@ -11,8 +11,7 @@ use std::collections::BTreeSet;
 use std::path::PathBuf;
 
 use contingency::dsl::{
-    check_annotations, from_dsl_str, spec_from_dsl_str, to_spec, BridgeError, MAX_DEPTH,
-    MAX_SCHEDULES,
+    check_annotations, from_dsl_str, spec_from_dsl_str, to_spec, BridgeError, MAX_SCHEDULES,
 };
 use contingency::spec::{from_spec, SPEC_TYPES};
 use contingency::{ContingencyError, Outcome, ResponseEvent, Schedule};
@@ -179,21 +178,10 @@ fn spec_from_text_is_the_checked_translation() {
         );
     }
     // Rejected by the checks, not by the translation.
-    for source in [
-        "Conc(FR3, FR5, PUNISH(1)=(FR5 ResponseCost(amount=2)) ResponseCost(amount=3))".to_string(),
-        format!(
-            "{}FR1{}",
-            "(".repeat(MAX_DEPTH + 1),
-            ")".repeat(MAX_DEPTH + 1)
-        ),
-    ] {
-        assert!(translate(&source).is_ok(), "{source}");
-        let result = spec_from_dsl_str(&source);
-        assert!(
-            matches!(result, Err(BridgeError::Config(_))),
-            "{source}: {result:?}"
-        );
-    }
+    let source = "Conc(FR3, FR5, PUNISH(1)=(FR5 ResponseCost(amount=2)) ResponseCost(amount=3))";
+    assert!(translate(source).is_ok(), "{source}");
+    let result = spec_from_dsl_str(source);
+    assert!(matches!(result, Err(BridgeError::Config(_))), "{result:?}");
 }
 
 /// [`from_dsl_str`] ignores an annotation that no extension defines.
@@ -604,52 +592,89 @@ fn an_algorithm_number_out_of_range_is_rejected() {
     }
 }
 
+/// On a thread with a stack that a recursion could not go far on.
+#[cfg(not(target_family = "wasm"))]
+fn on_a_small_stack(run: impl FnOnce() + Send + 'static) {
+    std::thread::Builder::new()
+        .stack_size(256 * 1024)
+        .spawn(run)
+        .unwrap()
+        .join()
+        .unwrap();
+}
+
 #[test]
-fn a_program_nested_too_deep_is_rejected() {
+#[cfg(not(target_family = "wasm"))]
+fn a_program_can_nest_deeply() {
     let nest =
         |open: &str, close: &str, n: usize| format!("{}FR 1{}", open.repeat(n), close.repeat(n));
     let wide = |name: &str, n: usize| format!("{name}(FR 1{})", ", FR 1".repeat(n - 1));
-    // a0 is one level deep and each later name is one deeper.
     let chain = |n: usize| {
         let lets: String = (1..n)
             .map(|i| format!("let a{i} = Alt(a{}, FR 1)\n", i - 1))
             .collect();
         format!("let a0 = FR 1\n{lets}a{}", n - 1)
     };
-    let d = MAX_DEPTH;
+    let n = 2_000;
+    on_a_small_stack(move || {
+        for source in [
+            nest("(", ")", n),
+            nest("Alt(FR 1, ", ")", n),
+            nest("Conj(FR 1, ", ")", n),
+            nest("Mult(FR 1, ", ")", n),
+            nest("Chain(FR 1, ", ")", n),
+            nest("Conc(", ", FR 1)", n),
+            nest("(", " TO(duration=1s, reset_on_response=false))", n),
+            nest("(", " ResponseCost(amount=2))", n),
+            nest("(", " @species(\"rat\"))", n),
+            nest("Conc(FR 1, FR 1, PUNISH(changeover)=", ")", 200),
+            format!(
+                "LH = 5s\nCOD = 1s\nBO = 1s\n{}",
+                nest("Mult(FI 1s, ", ")", n)
+            ),
+            format!(
+                "@reinforcer(\"food\", duration=3s, clock_resume=\"post_consumption\")\n{}",
+                nest("Alt(FI 1s, ", ")", n)
+            ),
+            wide("Alt", n),
+            wide("Conj", n),
+            chain(n),
+        ] {
+            let result = from_dsl_str(&source).map(|_| ());
+            assert_eq!(result, Ok(()), "{source:.120}");
+        }
+        for source in [
+            "(".repeat(n),
+            nest("Repeat(2, ", ")", n),
+            format!("FR 1 @x({}1{})", "[".repeat(n), "]".repeat(n)),
+            // The error is outside or inside what nests.
+            format!("Overlay({}, FR 1, target=x)", nest("Alt(FR 1, ", ")", n)),
+            format!("{}VI 0{}", "Alt(FR 1, ".repeat(n), ")".repeat(n)),
+        ] {
+            let _ = from_dsl_str(&source).map(|_| ());
+        }
+    });
+}
+
+#[test]
+fn a_program_of_too_many_schedules_is_rejected() {
+    let doubling: String = (1..64)
+        .map(|i| format!("let a{i} = Alt(a{0}, a{0})\n", i - 1))
+        .collect();
+    let repeats = 64;
     for source in [
-        nest("(", ")", d),
-        nest("Alt(FR 1, ", ")", d - 1),
-        nest("Conc(FR 1, FR 1, PUNISH(changeover)=", ")", d / 2 - 1),
-        nest("(", " ResponseCost(amount=2))", d / 2),
-        wide("Alt", d),
-        wide("Conj", d),
-        wide("Tand", 1_000),
-        chain(d),
+        format!("let a0 = FR 1\n{doubling}a63"),
+        format!(
+            "{}FR 1{}",
+            "Repeat(2, ".repeat(repeats),
+            ")".repeat(repeats)
+        ),
+        "Repeat(100000, FR 1)".to_string(),
     ] {
-        let result = from_dsl_str(&source).map(|_| ());
-        assert_eq!(result, Ok(()), "{source}");
-    }
-    for source in [
-        nest("(", ")", d + 1),
-        nest("(", ")", 5_000),
-        // A bracket that does not close.
-        "(".repeat(5_000),
-        nest("Alt(FR 1, ", ")", d),
-        nest("Conc(FR 1, FR 1, PUNISH(changeover)=", ")", 1_000),
-        nest("Repeat(2, ", ")", 1_000),
-        format!("FR 1 @x({}1{})", "[".repeat(1_000), "]".repeat(1_000)),
-        wide("Alt", d + 1),
-        wide("Conj", 1_000),
-        chain(d + 1),
-        chain(5_000),
-        format!("{}\nAlt(FR 1, {})", "let a = FR 1", wide("Alt", d)),
-    ] {
-        let result = from_dsl_str(&source).map(|_| ());
-        let Err(BridgeError::Config(error)) = result else {
-            panic!("{:.80}: {result:?}", source);
+        let Err(BridgeError::Config(error)) = from_dsl_str(&source).map(|_| ()) else {
+            panic!("{source:.80}");
         };
-        assert!(error.to_string().contains("nests deeper"), "{error}");
+        assert!(error.to_string().contains("more than"), "{error}");
     }
 }
 

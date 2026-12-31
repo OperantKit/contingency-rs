@@ -44,7 +44,7 @@ use std::io::{BufRead, BufReader, Write};
 use std::net::{TcpListener, TcpStream};
 use std::path::PathBuf;
 
-use contingency::{from_spec, ResponseEvent, Schedule};
+use contingency::{from_spec_str, ResponseEvent, Schedule};
 
 /// Default reinforcer channel emitted when none is otherwise specified.
 const DEFAULT_CHANNEL: &str = "food";
@@ -91,8 +91,7 @@ fn main() -> Result<()> {
         return Err(anyhow!("provide either --schedule or --schedule-file"));
     };
 
-    let spec: Value = serde_json::from_str(&spec_json).context("parsing schedule spec JSON")?;
-    let mut schedule = from_spec(&spec).context("building schedule")?;
+    let mut schedule = from_spec_str(&spec_json).context("building schedule")?;
 
     let listener = TcpListener::bind((cli.host.as_str(), cli.port))
         .with_context(|| format!("binding {}:{}", cli.host, cli.port))?;

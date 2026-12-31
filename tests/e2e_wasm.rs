@@ -196,8 +196,10 @@ if (process.argv[2] === 'dsl') {
     };
     assert(message('Conc(FR, VI)'), 'fromDsl should throw on invalid text');
     const nest = (n) => 'Alt(FR 1, '.repeat(n) + 'FR 1' + ')'.repeat(n);
-    assert(/deeper than/.test(message(nest(5000))), 'too deep: ' + message(nest(5000)));
-    assert(message(nest(31)) === null, 'deepest accepted: ' + message(nest(31)));
+    assert(message(nest(5000)) === null, 'deeply nested: ' + message(nest(5000)));
+    const deep = '{"type":"Timeout","params":{"duration":1,"inner":'.repeat(5000)
+        + '{"type":"CRF"}' + '}}'.repeat(5000);
+    assert(Schedule.fromSpec(deep).step(1, new ResponseEvent(1, 'main')).reinforced, 'deep spec');
     console.log('DSL');
 } else {
     assert(Schedule.fromDsl === undefined, 'fromDsl needs the dsl feature');

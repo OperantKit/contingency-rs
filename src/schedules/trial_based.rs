@@ -53,9 +53,13 @@ use crate::helpers::py_random::PyRandom;
 
 use crate::constants::{MAX_TRIALS_PER_STEP, TIME_TOL};
 use crate::errors::ContingencyError;
-use crate::helpers::checks::{check_event, check_time};
-use crate::schedule::Schedule;
-use crate::types::{MetaValue, Outcome, Reinforcer, ResponseEvent};
+
+use crate::schedule::{Schedule, Wake};
+use crate::schedules::table::{
+    as_any, early, schedule_by_table, At, Inside, Labels, Missed, Next, Note, Response, Rule,
+    Table, Takes,
+};
+use crate::types::{MetaValue, Outcome, Reinforcer};
 use crate::Result;
 
 fn require_nonneg(name: &str, value: f64) -> Result<f64> {
@@ -80,23 +84,12 @@ fn make_rng(seed: Option<u64>) -> PyRandom {
     PyRandom::from_optional_seed(seed)
 }
 
-/// Step the schedule of a correct outcome on a clock that leaves out
-/// `stopped`, the time of the timeouts so far, and map the reinforcer time
-/// back to `now`. Ferster & Appel (1961, p. 46) stopped the programmer of
-/// the variable interval during a timeout.
-fn step_correct(
-    schedule: &mut dyn Schedule,
-    stopped: f64,
-    now: f64,
-    event: Option<&ResponseEvent>,
-) -> Result<Outcome> {
-    let local = now - stopped;
-    let local_event = event.map(|e| ResponseEvent {
-        time: local,
-        operandum: e.operandum.clone(),
-    });
-    let mut out = schedule.step(local, local_event.as_ref())?;
-    if let Some(r) = out.reinforcer.as_mut() {
+/// The schedules of the correct outcomes run on a clock that leaves the
+/// timeouts out, `stopped` in all. Put the time of what one said at `local`,
+/// which is `now` here, back. Ferster & Appel (1961, p. 46) stopped the
+/// programmer of the variable interval during a timeout.
+fn back_from(said: &mut Outcome, local: f64, stopped: f64, now: f64) {
+    if let Some(r) = said.reinforcer.as_mut() {
         // `local + stopped` can differ from `now` in the last digit.
         r.time = if r.time == local {
             now
@@ -104,7 +97,35 @@ fn step_correct(
             r.time + stopped
         };
     }
-    Ok(out)
+}
+
+/// Pass a note on to the outcome schedules. Those in the first `correct`
+/// places leave the timeouts out. The schedules keep their clocks; those with
+/// a reinforcer duration wait only for what is left of the last reinforcer.
+fn tell_outcomes(note: Note, correct: usize, stopped: f64, at: &mut At<'_>) {
+    for i in 0..at.len() {
+        let local = |now: f64| if i < correct { now - stopped } else { now };
+        let note = match note {
+            Note::Reset | Note::Restart { .. } => Note::Reset,
+            Note::Activate(now, since) | Note::LastReinforcer(now, since) => {
+                Note::LastReinforcer(local(now), since)
+            }
+            Note::Leave(now) => Note::Leave(local(now)),
+            Note::PassOver(now) => Note::PassOver(local(now)),
+            Note::OtherReinforcer => note,
+            Note::StartOver | Note::CancelSetUp(_) => return,
+        };
+        at.say(i, note);
+    }
+}
+
+/// An outcome schedule that was asked.
+struct Asked {
+    place: usize,
+    /// The time of the trial that it was asked for, and on its own clock.
+    now: f64,
+    local: f64,
+    meta: Meta,
 }
 
 // ---------------------------------------------------------------------------
@@ -265,20 +286,22 @@ type Meta = alloc::collections::BTreeMap<String, MetaValue>;
 /// delayed matching to sample. *Journal of the Experimental Analysis of
 /// Behavior*, 44(1), 15-34. <https://doi.org/10.1901/jeab.1985.44-15>
 pub struct MatchingToSample {
+    table: Table,
+}
+
+/// Places: the schedule of a correct choice, that of an incorrect one.
+struct Matching {
     n_comparisons: u32,
     sample_duration: f64,
     retention_interval: f64,
     choice_timeout: f64,
     iti: f64,
-    consequence: Option<Box<dyn Schedule>>,
-    incorrect: Option<Box<dyn Schedule>>,
     seed: Option<u64>,
     rng: PyRandom,
     phase: MtsPhase,
     phase_started: Option<f64>,
     trial_index: u64,
     correct_operandum: String,
-    last_now: Option<f64>,
     pending_outcome_label: Option<&'static str>,
     trial_types: Option<Vec<TrialType>>,
     n_baseline_types: usize,
@@ -300,30 +323,32 @@ pub struct MatchingToSample {
     in_timeout: bool,
     /// Time of the timeouts so far, which the clock of `consequence` leaves out.
     stopped: f64,
+    asked: Option<Asked>,
 }
 
 impl core::fmt::Debug for MatchingToSample {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let rule: &Matching = self.table.rule();
         f.debug_struct("MatchingToSample")
-            .field("n_comparisons", &self.n_comparisons)
-            .field("sample_duration", &self.sample_duration)
-            .field("retention_interval", &self.retention_interval)
-            .field("choice_timeout", &self.choice_timeout)
-            .field("iti", &self.iti)
-            .field("phase", &self.phase)
-            .field("trial_index", &self.trial_index)
-            .field("correct_operandum", &self.correct_operandum)
-            .field("trial_types", &self.trial_types)
-            .field("n_baseline_types", &self.n_baseline_types)
-            .field("current_type_index", &self.current_type_index)
-            .field("correction", &self.correction)
-            .field("on_correction_trial", &self.on_correction_trial)
-            .field("observing_response", &self.observing_response)
-            .field("ignore_noncomparison", &self.ignore_noncomparison)
-            .field("consequence_duration", &self.consequence_duration)
-            .field("incorrect_duration", &self.incorrect_duration)
-            .field("shuffle_positions", &self.shuffle_positions)
-            .field("outcome_duration", &self.outcome_duration)
+            .field("n_comparisons", &rule.n_comparisons)
+            .field("sample_duration", &rule.sample_duration)
+            .field("retention_interval", &rule.retention_interval)
+            .field("choice_timeout", &rule.choice_timeout)
+            .field("iti", &rule.iti)
+            .field("phase", &rule.phase)
+            .field("trial_index", &rule.trial_index)
+            .field("correct_operandum", &rule.correct_operandum)
+            .field("trial_types", &rule.trial_types)
+            .field("n_baseline_types", &rule.n_baseline_types)
+            .field("current_type_index", &rule.current_type_index)
+            .field("correction", &rule.correction)
+            .field("on_correction_trial", &rule.on_correction_trial)
+            .field("observing_response", &rule.observing_response)
+            .field("ignore_noncomparison", &rule.ignore_noncomparison)
+            .field("consequence_duration", &rule.consequence_duration)
+            .field("incorrect_duration", &rule.incorrect_duration)
+            .field("shuffle_positions", &rule.shuffle_positions)
+            .field("outcome_duration", &rule.outcome_duration)
             .finish()
     }
 }
@@ -359,21 +384,18 @@ impl MatchingToSample {
         } else {
             MtsPhase::Choice
         };
-        Ok(Self {
+        let rule = Matching {
             n_comparisons,
             sample_duration: sd,
             retention_interval: 0.0,
             choice_timeout: ct,
             iti: it,
-            consequence,
-            incorrect,
             seed,
             rng,
             phase,
             phase_started: None,
             trial_index: 0,
             correct_operandum: correct,
-            last_now: None,
             pending_outcome_label: None,
             trial_types: None,
             n_baseline_types: 0,
@@ -393,7 +415,15 @@ impl MatchingToSample {
             outcome_duration: 0.0,
             in_timeout: false,
             stopped: 0.0,
+            asked: None,
+        };
+        Ok(Self {
+            table: Table::new(rule, vec![consequence, incorrect]),
         })
+    }
+
+    fn rule(&self) -> &Matching {
+        self.table.rule()
     }
 
     /// Present the comparisons on a response to the sample (operandum
@@ -405,14 +435,8 @@ impl MatchingToSample {
     /// starts the interval (Berryman et al., 1963; White, 1985). Requires
     /// `sample_duration == 0`.
     pub fn with_observing_response(mut self, enabled: bool) -> Result<Self> {
-        if enabled && self.sample_duration > 0.0 {
-            return Err(ContingencyError::Config(format!(
-                "observing_response requires sample_duration == 0, got {}",
-                self.sample_duration
-            )));
-        }
-        self.observing_response = enabled;
-        self.phase = self.initial_phase();
+        self.table
+            .change(|rule: &mut Matching| rule.set_observing_response(enabled))?;
         Ok(self)
     }
 
@@ -429,8 +453,8 @@ impl MatchingToSample {
     /// response) the interval starts with the trial. When it is above 0,
     /// the outcome that scores a trial reports `retention_interval`.
     pub fn with_retention_interval(mut self, interval: f64) -> Result<Self> {
-        self.retention_interval = require_nonneg("retention_interval", interval)?;
-        self.phase = self.initial_phase();
+        self.table
+            .change(|rule: &mut Matching| rule.set_retention_interval(interval))?;
         Ok(self)
     }
 
@@ -442,7 +466,8 @@ impl MatchingToSample {
     /// further response to the center key had no effect, nor had pecks
     /// on unlit keys.
     pub fn with_noncomparison_responses_ignored(mut self, ignored: bool) -> Self {
-        self.ignore_noncomparison = ignored;
+        self.table
+            .change(|rule: &mut Matching| rule.set_noncomparison_responses_ignored(ignored));
         self
     }
 
@@ -463,8 +488,8 @@ impl MatchingToSample {
     /// choice, 3 s of blackout after a nonmatching one, and the ITI
     /// starts at the end of either.
     pub fn with_outcome_durations(mut self, correct: f64, incorrect: f64) -> Result<Self> {
-        self.consequence_duration = require_nonneg("consequence_duration", correct)?;
-        self.incorrect_duration = require_nonneg("incorrect_duration", incorrect)?;
+        self.table
+            .change(|rule: &mut Matching| rule.set_outcome_durations(correct, incorrect))?;
         Ok(self)
     }
 
@@ -476,6 +501,126 @@ impl MatchingToSample {
     /// balances the positions within a block, as the 12 conditions of
     /// Cumming & Berryman (1961, Table 1) did.
     pub fn with_shuffled_positions(mut self, shuffle: bool) -> Result<Self> {
+        self.table
+            .change(|rule: &mut Matching| rule.set_shuffled_positions(shuffle))?;
+        Ok(self)
+    }
+
+    /// Set the correction procedure. `Bounded(0)` is rejected.
+    pub fn with_correction(mut self, correction: Correction) -> Result<Self> {
+        self.table
+            .change(|rule: &mut Matching| rule.set_correction(correction))?;
+        Ok(self)
+    }
+
+    /// The correction procedure.
+    pub fn correction(&self) -> Correction {
+        self.rule().correction
+    }
+
+    /// Whether the current trial repeats an incorrect trial.
+    pub fn is_correction_trial(&self) -> bool {
+        self.rule().on_correction_trial
+    }
+
+    /// Attach baseline and probe trial types.
+    ///
+    /// `None` for `trial_types` keeps the default behaviour (one correct
+    /// operandum drawn uniformly per trial); `probe_trial_types` then must
+    /// also be `None`. The random stream restarts from the seed so the
+    /// first trial matches a schedule constructed with trial types.
+    pub fn with_trial_types(
+        mut self,
+        trial_types: Option<Vec<TrialType>>,
+        probe_trial_types: Option<Vec<TrialType>>,
+    ) -> Result<Self> {
+        self.table
+            .change(|rule: &mut Matching| rule.set_trial_types(trial_types, probe_trial_types))?;
+        Ok(self)
+    }
+
+    /// Sample of the current trial; `None` without trial types.
+    pub fn current_sample(&self) -> Option<&str> {
+        let types = self.rule().trial_types.as_ref()?;
+        self.rule()
+            .current_type_index
+            .map(|i| types[i].sample.as_str())
+    }
+
+    /// Comparisons of the current trial in position order (`choice_0` first).
+    pub fn current_comparisons(&self) -> &[String] {
+        &self.rule().current_positions
+    }
+
+    /// Whether the current trial is a probe (unconsequated) trial.
+    pub fn is_probe_trial(&self) -> bool {
+        self.rule().is_probe_trial()
+    }
+
+    /// Number of comparison stimuli per trial.
+    pub fn n_comparisons(&self) -> u32 {
+        self.rule().n_comparisons
+    }
+
+    /// Current 0-based trial index.
+    pub fn trial_index(&self) -> u64 {
+        self.rule().trial_index
+    }
+
+    /// Retention interval; `0` without one.
+    pub fn retention_interval(&self) -> f64 {
+        self.rule().retention_interval
+    }
+
+    /// Current phase as a string (`"sample"`, `"retention"`, `"choice"`,
+    /// `"consequence"` or `"iti"`).
+    pub fn phase(&self) -> &'static str {
+        self.rule().phase()
+    }
+
+    /// Operandum designated as correct for the current trial.
+    pub fn correct_operandum(&self) -> &str {
+        &self.rule().correct_operandum
+    }
+
+    /// Inter-trial interval.
+    pub fn iti(&self) -> f64 {
+        self.rule().iti
+    }
+}
+
+schedule_by_table!(MatchingToSample);
+
+impl Matching {
+    fn set_observing_response(&mut self, enabled: bool) -> Result<()> {
+        if enabled && self.sample_duration > 0.0 {
+            return Err(ContingencyError::Config(format!(
+                "observing_response requires sample_duration == 0, got {}",
+                self.sample_duration
+            )));
+        }
+        self.observing_response = enabled;
+        self.phase = self.initial_phase();
+        Ok(())
+    }
+
+    fn set_retention_interval(&mut self, interval: f64) -> Result<()> {
+        self.retention_interval = require_nonneg("retention_interval", interval)?;
+        self.phase = self.initial_phase();
+        Ok(())
+    }
+
+    fn set_noncomparison_responses_ignored(&mut self, ignored: bool) {
+        self.ignore_noncomparison = ignored;
+    }
+
+    fn set_outcome_durations(&mut self, correct: f64, incorrect: f64) -> Result<()> {
+        self.consequence_duration = require_nonneg("consequence_duration", correct)?;
+        self.incorrect_duration = require_nonneg("incorrect_duration", incorrect)?;
+        Ok(())
+    }
+
+    fn set_shuffled_positions(&mut self, shuffle: bool) -> Result<()> {
         self.shuffle_positions = shuffle;
         if self.trial_types.is_some() {
             // Redraw the first trial from the seed with the new rule.
@@ -483,7 +628,7 @@ impl MatchingToSample {
             self.clear_block();
             self.correct_operandum = self.pick_correct();
         }
-        Ok(self)
+        Ok(())
     }
 
     fn initial_phase(&self) -> MtsPhase {
@@ -511,45 +656,28 @@ impl MatchingToSample {
         (idx < self.n_comparisons).then_some(idx)
     }
 
-    /// Set the correction procedure. `Bounded(0)` is rejected.
-    pub fn with_correction(mut self, correction: Correction) -> Result<Self> {
+    fn set_correction(&mut self, correction: Correction) -> Result<()> {
         if correction == Correction::Bounded(0) {
             return Err(ContingencyError::Config(
                 "correction limit must be >= 1, got 0".into(),
             ));
         }
         self.correction = correction;
-        Ok(self)
+        Ok(())
     }
 
-    /// The correction procedure.
-    pub fn correction(&self) -> Correction {
-        self.correction
-    }
-
-    /// Whether the current trial repeats an incorrect trial.
-    pub fn is_correction_trial(&self) -> bool {
-        self.on_correction_trial
-    }
-
-    /// Attach baseline and probe trial types.
-    ///
-    /// `None` for `trial_types` keeps the default behaviour (one correct
-    /// operandum drawn uniformly per trial); `probe_trial_types` then must
-    /// also be `None`. The random stream restarts from the seed so the
-    /// first trial matches a schedule constructed with trial types.
-    pub fn with_trial_types(
-        mut self,
+    fn set_trial_types(
+        &mut self,
         trial_types: Option<Vec<TrialType>>,
         probe_trial_types: Option<Vec<TrialType>>,
-    ) -> Result<Self> {
+    ) -> Result<()> {
         let Some(baseline) = trial_types else {
             if probe_trial_types.is_some() {
                 return Err(ContingencyError::Config(
                     "probe_trial_types requires trial_types".into(),
                 ));
             }
-            return Ok(self);
+            return Ok(());
         };
         if baseline.is_empty() {
             return Err(ContingencyError::Config(
@@ -566,44 +694,18 @@ impl MatchingToSample {
         self.rng = make_rng(self.seed);
         self.clear_block();
         self.correct_operandum = self.pick_correct();
-        Ok(self)
-    }
-
-    /// Sample of the current trial; `None` without trial types.
-    pub fn current_sample(&self) -> Option<&str> {
-        let types = self.trial_types.as_ref()?;
-        self.current_type_index.map(|i| types[i].sample.as_str())
-    }
-
-    /// Comparisons of the current trial in position order (`choice_0` first).
-    pub fn current_comparisons(&self) -> &[String] {
-        &self.current_positions
+        Ok(())
     }
 
     /// Whether the current trial is a probe (unconsequated) trial.
-    pub fn is_probe_trial(&self) -> bool {
+    fn is_probe_trial(&self) -> bool {
         self.current_type_index
             .is_some_and(|i| i >= self.n_baseline_types)
     }
 
-    /// Number of comparison stimuli per trial.
-    pub fn n_comparisons(&self) -> u32 {
-        self.n_comparisons
-    }
-
-    /// Current 0-based trial index.
-    pub fn trial_index(&self) -> u64 {
-        self.trial_index
-    }
-
-    /// Retention interval; `0` without one.
-    pub fn retention_interval(&self) -> f64 {
-        self.retention_interval
-    }
-
     /// Current phase as a string (`"sample"`, `"retention"`, `"choice"`,
     /// `"consequence"` or `"iti"`).
-    pub fn phase(&self) -> &'static str {
+    fn phase(&self) -> &'static str {
         match self.phase {
             MtsPhase::Sample => "sample",
             MtsPhase::Retention => "retention",
@@ -611,16 +713,6 @@ impl MatchingToSample {
             MtsPhase::Consequence => "consequence",
             MtsPhase::Iti => "iti",
         }
-    }
-
-    /// Operandum designated as correct for the current trial.
-    pub fn correct_operandum(&self) -> &str {
-        &self.correct_operandum
-    }
-
-    /// Inter-trial interval.
-    pub fn iti(&self) -> f64 {
-        self.iti
     }
 
     fn clear_block(&mut self) {
@@ -783,83 +875,97 @@ impl MatchingToSample {
         }
     }
 
-    fn incorrect_timeout_outcome(&mut self, now: f64) -> Result<Outcome> {
-        if self.trial_types.is_some() {
-            self.pending_outcome_label = None;
-            let meta = self.meta(Some("incorrect"));
-            if self.is_probe_trial() || self.incorrect.is_none() {
-                return Ok(Self::unreinforced(meta));
-            }
-        } else if self.incorrect.is_none() {
-            return Ok(self.phase_only_outcome());
-        }
-        let meta = self.meta(Some("incorrect"));
-        let sub = self.incorrect.as_mut().unwrap().step(now, None)?;
-        self.pending_outcome_label = None;
-        Ok(Outcome {
-            reinforced: sub.reinforced,
-            reinforcer: sub.reinforcer,
+    /// Ask the schedule in `place`, to answer with `meta` afterwards.
+    fn ask(&mut self, place: usize, meta: Meta, at: &At<'_>) -> Next {
+        let now = at.now;
+        let local = if place == 0 { now - self.stopped } else { now };
+        self.asked = Some(Asked {
+            place,
+            now,
+            local,
             meta,
-        })
+        });
+        Next::Ask(place, local, at.response)
     }
 
-    fn handle_choice(&mut self, now: f64, event: &ResponseEvent) -> Result<Outcome> {
-        let correct = event.operandum == self.correct_operandum;
+    /// The choice ended without a response.
+    fn score_timeout(&mut self, at: &At<'_>) -> Next {
+        // A late step can carry a response, which comes after the trial.
+        let has_schedule = at.has(1);
+        if self.trial_types.is_none() && !has_schedule {
+            return Next::Say(self.phase_only_outcome());
+        }
+        self.pending_outcome_label = None;
+        let meta = self.meta(Some("incorrect"));
+        if self.is_probe_trial() || !has_schedule {
+            return Next::Say(Self::unreinforced(meta));
+        }
+        match self.ask(1, meta, at) {
+            Next::Ask(place, local, _) => Next::Ask(place, local, None),
+            say => say,
+        }
+    }
+
+    fn score_choice(&mut self, operandum: &str, at: &At<'_>) -> Next {
+        let correct = operandum == self.correct_operandum;
         let label = if correct { "correct" } else { "incorrect" };
-        self.enter_iti(now, label);
+        self.enter_iti(at.now, label);
         self.pending_outcome_label = None;
         let mut meta = self.meta(Some(label));
         if self.trial_types.is_some() {
-            if let Some(name) = self.choice_name(&event.operandum) {
+            if let Some(name) = self.choice_name(operandum) {
                 meta.insert("choice".into(), MetaValue::Str(name));
             }
             if self.is_probe_trial() {
                 // Probe trials are scored but never consequated.
-                return Ok(Self::unreinforced(meta));
+                return Next::Say(Self::unreinforced(meta));
             }
         }
-        let stopped = self.stopped;
-        let sched_slot = if correct {
-            &mut self.consequence
-        } else {
-            &mut self.incorrect
-        };
-        match sched_slot.as_mut() {
-            None if correct => Ok(Outcome {
+        let place = usize::from(!correct);
+        if at.has(place) {
+            self.ask(place, meta, at)
+        } else if correct {
+            Next::Say(Outcome {
                 reinforced: true,
-                reinforcer: Some(Reinforcer::at(now)),
+                reinforcer: Some(Reinforcer::at(at.now)),
                 meta,
-            }),
-            None => Ok(Self::unreinforced(meta)),
-            Some(sched) => {
-                let sub = if correct {
-                    step_correct(sched.as_mut(), stopped, now, Some(event))?
-                } else {
-                    sched.step(now, Some(event))?
-                };
-                if correct && !sub.reinforced && self.phase == MtsPhase::Consequence {
-                    // `consequence_duration` is the time of a delivered
-                    // reinforcer; a correct choice the consequence schedule
-                    // does not reinforce starts the ITI at once.
-                    self.phase = MtsPhase::Iti;
-                    self.outcome_duration = 0.0;
-                    meta.insert("phase".into(), MetaValue::Str(self.phase().into()));
-                }
-                Ok(Outcome {
-                    reinforced: sub.reinforced,
-                    reinforcer: sub.reinforcer,
-                    meta,
-                })
+            })
+        } else {
+            Next::Say(Self::unreinforced(meta))
+        }
+    }
+
+    /// The schedule that was asked said `sub`.
+    fn answer(&mut self, asked: Asked, mut sub: Outcome) -> Outcome {
+        let mut meta = asked.meta;
+        if asked.place == 0 {
+            back_from(&mut sub, asked.local, self.stopped, asked.now);
+            if !sub.reinforced && self.phase == MtsPhase::Consequence {
+                // `consequence_duration` is the time of a delivered
+                // reinforcer; a correct choice the consequence schedule
+                // does not reinforce starts the ITI at once.
+                self.phase = MtsPhase::Iti;
+                self.outcome_duration = 0.0;
+                meta.insert("phase".into(), MetaValue::Str(self.phase().into()));
             }
+        }
+        Outcome {
+            reinforced: sub.reinforced,
+            reinforcer: sub.reinforcer,
+            meta,
         }
     }
 }
 
-impl Schedule for MatchingToSample {
-    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
-        self.last_now = Some(now);
+impl Rule for Matching {
+    fn step(&mut self, _place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
+        let asked = self.asked.take();
+        if let (Some(asked), Some(sub)) = (asked, said) {
+            return Ok(Next::Say(self.answer(asked, sub)));
+        }
+        // What is held back is for the time before this step.
+        at.tell_waiting()?;
+        let now = at.now;
 
         if self.phase_started.is_none() {
             self.phase_started = Some(now);
@@ -888,7 +994,7 @@ impl Schedule for MatchingToSample {
                     if now - started > self.choice_timeout + TIME_TOL {
                         // Timeout scored incorrect.
                         self.enter_iti(started + self.choice_timeout, "incorrect");
-                        return self.incorrect_timeout_outcome(now);
+                        return Ok(self.score_timeout(at));
                     }
                 }
                 MtsPhase::Consequence => {
@@ -916,21 +1022,21 @@ impl Schedule for MatchingToSample {
             }
         }
 
-        let Some(ev) = event else {
-            return Ok(self.phase_only_outcome());
+        let Some(operandum) = at.event().map(|event| event.operandum.clone()) else {
+            return Ok(Next::Say(self.phase_only_outcome()));
         };
 
         match self.phase {
-            MtsPhase::Sample if self.observing_response && ev.operandum == "sample" => {
+            MtsPhase::Sample if self.observing_response && operandum == "sample" => {
                 self.end_sample(now);
             }
             MtsPhase::Choice
-                if self.ignore_noncomparison && self.comparison_index(&ev.operandum).is_none() => {}
-            MtsPhase::Choice => return self.handle_choice(now, ev),
+                if self.ignore_noncomparison && self.comparison_index(&operandum).is_none() => {}
+            MtsPhase::Choice => return Ok(self.score_choice(&operandum, at)),
             _ => {}
         }
 
-        Ok(self.phase_only_outcome())
+        Ok(Next::Say(self.phase_only_outcome()))
     }
 
     fn state(&self) -> BTreeMap<String, MetaValue> {
@@ -954,6 +1060,55 @@ impl Schedule for MatchingToSample {
         state
     }
 
+    fn told(&mut self, note: Note, at: &mut At<'_>) {
+        if let Note::Reset | Note::Restart { .. } = note {
+            self.reset();
+        }
+        tell_outcomes(note, 1, self.stopped, at);
+    }
+
+    fn wake(&self, _now: f64, _inside: &Inside<'_>) -> Wake {
+        // The next step names the phase, or how a trial ended.
+        let (Some(started), None) = (self.phase_started, self.pending_outcome_label) else {
+            return Wake::EVERY;
+        };
+        let (lasts, after) = match self.phase {
+            MtsPhase::Sample if self.observing_response => (f64::INFINITY, 1),
+            MtsPhase::Sample => (self.sample_duration, u64::MAX),
+            MtsPhase::Retention => (self.retention_interval, u64::MAX),
+            MtsPhase::Choice => (self.choice_timeout, 1),
+            MtsPhase::Consequence => (self.outcome_duration, u64::MAX),
+            MtsPhase::Iti => (self.iti, u64::MAX),
+        };
+        Wake {
+            time: early(started + lasts),
+            after,
+        }
+    }
+
+    /// The outcome schedules are only asked when a trial ends.
+    fn missed(&mut self, _place: usize, _missed: Missed) -> Option<Missed> {
+        None
+    }
+
+    fn takes(&self, _inside: &Inside<'_>) -> Takes {
+        Takes::ALL
+    }
+
+    fn quiet(
+        &self,
+        _now: f64,
+        _operandum: Option<&str>,
+        labels: &mut Labels,
+    ) -> Option<(usize, f64)> {
+        labels.add_all(self.meta(None));
+        None
+    }
+
+    as_any!();
+}
+
+impl Matching {
     fn reset(&mut self) {
         self.rng = make_rng(self.seed);
         self.phase = self.initial_phase();
@@ -961,65 +1116,12 @@ impl Schedule for MatchingToSample {
         self.trial_index = 0;
         self.clear_block();
         self.correct_operandum = self.pick_correct();
-        self.last_now = None;
         self.pending_outcome_label = None;
         self.repeats_done = 0;
         self.repeat_next = false;
         self.on_correction_trial = false;
         self.in_timeout = false;
         self.stopped = 0.0;
-        if let Some(c) = self.consequence.as_mut() {
-            c.reset();
-        }
-        if let Some(i) = self.incorrect.as_mut() {
-            i.reset();
-        }
-    }
-
-    /// The outcome schedules keep their clocks; those with a reinforcer
-    /// duration wait only for what is left of the last reinforcer.
-    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        self.last_reinforcer(now, since_reinforcer);
-    }
-
-    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
-        // The schedules of the correct outcomes leave the timeouts out.
-        for schedule in [&mut self.consequence].into_iter().flatten() {
-            schedule.last_reinforcer(now - self.stopped, since);
-        }
-        for schedule in [&mut self.incorrect].into_iter().flatten() {
-            schedule.last_reinforcer(now, since);
-        }
-    }
-
-    fn leave(&mut self, now: f64) {
-        // The schedules of the correct outcomes leave the timeouts out.
-        for schedule in [&mut self.consequence].into_iter().flatten() {
-            schedule.leave(now - self.stopped);
-        }
-        for schedule in [&mut self.incorrect].into_iter().flatten() {
-            schedule.leave(now);
-        }
-    }
-
-    fn pass_over(&mut self, now: f64) -> Result<()> {
-        // The schedules of the correct outcomes leave the timeouts out.
-        for schedule in [&mut self.consequence].into_iter().flatten() {
-            schedule.pass_over(now - self.stopped)?;
-        }
-        for schedule in [&mut self.incorrect].into_iter().flatten() {
-            schedule.pass_over(now)?;
-        }
-        Ok(())
-    }
-
-    fn other_reinforcer(&mut self) {
-        for schedule in [&mut self.consequence].into_iter().flatten() {
-            schedule.other_reinforcer();
-        }
-        for schedule in [&mut self.incorrect].into_iter().flatten() {
-            schedule.other_reinforcer();
-        }
     }
 }
 
@@ -1062,13 +1164,13 @@ enum GngPhase {
 /// Experimental Analysis of Behavior*, 20(3), 439-445.
 /// <https://doi.org/10.1901/jeab.1973.20-439>
 pub struct GoNoGo {
+    table: Table,
+}
+
+struct Discrimination {
     go_probability: f64,
     response_window: f64,
     iti: f64,
-    correct_go_schedule: Option<Box<dyn Schedule>>,
-    correct_nogo_schedule: Option<Box<dyn Schedule>>,
-    false_alarm: Option<Box<dyn Schedule>>,
-    miss: Option<Box<dyn Schedule>>,
     miss_duration: f64,
     false_alarm_duration: f64,
     /// Duration of the timeout of the current trial.
@@ -1082,21 +1184,31 @@ pub struct GoNoGo {
     phase_started: Option<f64>,
     trial_index: u64,
     current_is_go: bool,
-    last_now: Option<f64>,
     pending_outcome_label: Option<&'static str>,
+    asked: Option<Asked>,
+    /// The outcome of a trial that ended without a response at the step in
+    /// progress.
+    resolution: Option<Outcome>,
 }
+
+/// The places of a [`Discrimination`]. The correct outcomes come first.
+const CORRECT_GO: usize = 0;
+const CORRECT_NOGO: usize = 1;
+const FALSE_ALARM: usize = 2;
+const MISS: usize = 3;
 
 impl core::fmt::Debug for GoNoGo {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let rule: &Discrimination = self.table.rule();
         f.debug_struct("GoNoGo")
-            .field("go_probability", &self.go_probability)
-            .field("response_window", &self.response_window)
-            .field("iti", &self.iti)
-            .field("miss_duration", &self.miss_duration)
-            .field("false_alarm_duration", &self.false_alarm_duration)
-            .field("phase", &self.phase)
-            .field("trial_index", &self.trial_index)
-            .field("current_is_go", &self.current_is_go)
+            .field("go_probability", &rule.go_probability)
+            .field("response_window", &rule.response_window)
+            .field("iti", &rule.iti)
+            .field("miss_duration", &rule.miss_duration)
+            .field("false_alarm_duration", &rule.false_alarm_duration)
+            .field("phase", &rule.phase)
+            .field("trial_index", &rule.trial_index)
+            .field("current_is_go", &rule.current_is_go)
             .finish()
     }
 }
@@ -1126,14 +1238,10 @@ impl GoNoGo {
         } else {
             GngPhase::NoGo
         };
-        Ok(Self {
+        let rule = Discrimination {
             go_probability,
             response_window: rw,
             iti: it,
-            correct_go_schedule,
-            correct_nogo_schedule,
-            false_alarm,
-            miss: None,
             miss_duration: 0.0,
             false_alarm_duration: 0.0,
             outcome_duration: 0.0,
@@ -1144,15 +1252,31 @@ impl GoNoGo {
             phase_started: None,
             trial_index: 0,
             current_is_go,
-            last_now: None,
             pending_outcome_label: None,
+            asked: None,
+            resolution: None,
+        };
+        Ok(Self {
+            table: Table::new(
+                rule,
+                vec![
+                    correct_go_schedule,
+                    correct_nogo_schedule,
+                    false_alarm,
+                    None,
+                ],
+            ),
         })
+    }
+
+    fn rule(&self) -> &Discrimination {
+        self.table.rule()
     }
 
     /// Set the schedule of a miss, a Go trial without a response. `None`
     /// (the default) gives it no consequence.
     pub fn with_miss(mut self, miss: Option<Box<dyn Schedule>>) -> Self {
-        self.miss = miss;
+        self.table.put(MISS, miss);
         self
     }
 
@@ -1166,39 +1290,55 @@ impl GoNoGo {
     /// Terman & Terman (1973, p. 440): 5 s after a false alarm, no
     /// consequence of a miss.
     pub fn with_error_durations(mut self, miss: f64, false_alarm: f64) -> Result<Self> {
-        self.miss_duration = require_nonneg("miss_duration", miss)?;
-        self.false_alarm_duration = require_nonneg("false_alarm_duration", false_alarm)?;
+        self.table
+            .change(|rule: &mut Discrimination| rule.set_error_durations(miss, false_alarm))?;
         Ok(self)
     }
 
     /// Probability a trial is Go.
     pub fn go_probability(&self) -> f64 {
-        self.go_probability
+        self.rule().go_probability
     }
 
     /// Response-eligibility window duration.
     pub fn response_window(&self) -> f64 {
-        self.response_window
+        self.rule().response_window
     }
 
     /// Inter-trial interval.
     pub fn iti(&self) -> f64 {
-        self.iti
+        self.rule().iti
     }
 
     /// Current 0-based trial index.
     pub fn trial_index(&self) -> u64 {
-        self.trial_index
+        self.rule().trial_index
     }
 
     /// Whether the currently armed trial is a Go trial.
     pub fn current_is_go(&self) -> bool {
-        self.current_is_go
+        self.rule().current_is_go
     }
 
     /// Current phase (`"go"`, `"nogo"`, `"consequence"` during the timeout
     /// of an error, or `"iti"`).
     pub fn phase(&self) -> &'static str {
+        self.rule().phase()
+    }
+}
+
+schedule_by_table!(GoNoGo);
+
+impl Discrimination {
+    fn set_error_durations(&mut self, miss: f64, false_alarm: f64) -> Result<()> {
+        self.miss_duration = require_nonneg("miss_duration", miss)?;
+        self.false_alarm_duration = require_nonneg("false_alarm_duration", false_alarm)?;
+        Ok(())
+    }
+
+    /// Current phase (`"go"`, `"nogo"`, `"consequence"` during the timeout
+    /// of an error, or `"iti"`).
+    fn phase(&self) -> &'static str {
         match self.phase {
             GngPhase::Go => "go",
             GngPhase::NoGo => "nogo",
@@ -1244,132 +1384,128 @@ impl GoNoGo {
     }
 
     fn phase_only_outcome(&mut self) -> Outcome {
-        let mut out = Outcome::empty();
-        out.meta
-            .insert("phase".into(), MetaValue::Str(self.phase().into()));
-        out.meta.insert(
-            "trial_index".into(),
-            MetaValue::Int(self.trial_index as i64),
-        );
-        if let Some(lbl) = self.pending_outcome_label.take() {
-            out.meta
-                .insert("trial_outcome".into(), MetaValue::Str(lbl.into()));
+        let label = self.pending_outcome_label.take();
+        Outcome {
+            meta: self.meta(self.phase(), label),
+            ..Outcome::empty()
         }
-        out
     }
 
-    fn handle_response(&mut self, now: f64, event: &ResponseEvent) -> Result<Outcome> {
-        let is_go = self.current_is_go;
-        let label = if is_go { "correct" } else { "false_alarm" };
-        // Close the trial before building the outcome: the reported
-        // phase is the one the schedule is in after this step,
-        // matching contingency-py.
-        self.enter_iti(now, label);
-        self.pending_outcome_label = None;
-        let phase_snapshot = self.phase();
-
-        let target_slot = if is_go {
-            &mut self.correct_go_schedule
-        } else {
-            &mut self.false_alarm
-        };
-
-        if is_go && target_slot.is_none() {
-            let mut meta = alloc::collections::BTreeMap::new();
-            meta.insert("phase".into(), MetaValue::Str(phase_snapshot.into()));
-            meta.insert(
-                "trial_index".into(),
-                MetaValue::Int(self.trial_index as i64),
-            );
-            meta.insert("trial_outcome".into(), MetaValue::Str(label.into()));
-            return Ok(Outcome {
-                reinforced: true,
-                reinforcer: Some(Reinforcer::at(now)),
-                meta,
-            });
-        }
-        if target_slot.is_none() {
-            let mut meta = alloc::collections::BTreeMap::new();
-            meta.insert("phase".into(), MetaValue::Str(phase_snapshot.into()));
-            meta.insert(
-                "trial_index".into(),
-                MetaValue::Int(self.trial_index as i64),
-            );
-            meta.insert("trial_outcome".into(), MetaValue::Str(label.into()));
-            return Ok(Outcome {
-                reinforced: false,
-                reinforcer: None,
-                meta,
-            });
-        }
-        let sched = target_slot.as_mut().unwrap();
-        let sub = if is_go {
-            step_correct(sched.as_mut(), self.stopped, now, Some(event))?
-        } else {
-            sched.step(now, Some(event))?
-        };
-        let mut meta = alloc::collections::BTreeMap::new();
-        meta.insert("phase".into(), MetaValue::Str(phase_snapshot.into()));
+    fn meta(&self, phase: &str, label: Option<&str>) -> Meta {
+        let mut meta = Meta::new();
+        meta.insert("phase".into(), MetaValue::Str(phase.into()));
         meta.insert(
             "trial_index".into(),
             MetaValue::Int(self.trial_index as i64),
         );
-        meta.insert("trial_outcome".into(), MetaValue::Str(label.into()));
-        Ok(Outcome {
-            reinforced: sub.reinforced,
-            reinforcer: sub.reinforcer,
+        if let Some(label) = label {
+            meta.insert("trial_outcome".into(), MetaValue::Str(label.into()));
+        }
+        meta
+    }
+
+    /// Ask the schedule in `place` at `now`, to answer with `meta`
+    /// afterwards.
+    fn ask(&mut self, place: usize, now: f64, response: Option<Response>, meta: Meta) -> Next {
+        let local = if place <= CORRECT_NOGO {
+            now - self.stopped
+        } else {
+            now
+        };
+        self.asked = Some(Asked {
+            place,
+            now,
+            local,
+            meta,
+        });
+        Next::Ask(place, local, response)
+    }
+
+    fn score_response(&mut self, at: &At<'_>) -> Next {
+        let is_go = self.current_is_go;
+        let (label, place) = if is_go {
+            ("correct", CORRECT_GO)
+        } else {
+            ("false_alarm", FALSE_ALARM)
+        };
+        // Close the trial before building the outcome: the reported
+        // phase is the one the schedule is in after this step,
+        // matching contingency-py.
+        self.enter_iti(at.now, label);
+        self.pending_outcome_label = None;
+        let meta = self.meta(self.phase(), Some(label));
+        if at.has(place) {
+            return self.ask(place, at.now, at.response, meta);
+        }
+        Next::Say(Outcome {
+            reinforced: is_go,
+            reinforcer: is_go.then(|| Reinforcer::at(at.now)),
             meta,
         })
     }
+
+    /// The end of the response window, and how a trial without a response
+    /// is scored.
+    fn window_end(&self, started: f64) -> (f64, &'static str) {
+        let label = if self.current_is_go {
+            "incorrect"
+        } else {
+            "correct_withhold"
+        };
+        (started + self.response_window, label)
+    }
 }
 
-impl Schedule for GoNoGo {
-    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
-        let passed = self.phase_started.map_or(0.0, |started| now - started);
-        if passed / (self.response_window + self.iti) > MAX_TRIALS_PER_STEP as f64 {
-            return Err(ContingencyError::State(format!(
-                "a step to {now} passes more than {MAX_TRIALS_PER_STEP} trials"
-            )));
+impl Rule for Discrimination {
+    fn step(&mut self, _place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
+        // What is held back is for the time before the next question.
+        at.tell_waiting()?;
+        let now = at.now;
+        let asked = self.asked.take();
+        if let (Some(asked), Some(mut sub)) = (asked, said) {
+            if asked.place <= CORRECT_NOGO {
+                back_from(&mut sub, asked.local, self.stopped, asked.now);
+            }
+            let out = Outcome {
+                reinforced: sub.reinforced,
+                reinforcer: sub.reinforcer,
+                meta: asked.meta,
+            };
+            if let CORRECT_GO | FALSE_ALARM = asked.place {
+                return Ok(Next::Say(out));
+            }
+            // The trial ended without a response, and the step goes on.
+            self.resolution = Some(out);
+            let (boundary, label) = self.window_end(self.phase_started.unwrap_or(now));
+            self.enter_iti(boundary, label);
+        } else {
+            self.resolution = None;
+            let passed = self.phase_started.map_or(0.0, |started| now - started);
+            if passed / (self.response_window + self.iti) > MAX_TRIALS_PER_STEP as f64 {
+                return Err(ContingencyError::State(format!(
+                    "a step to {now} passes more than {MAX_TRIALS_PER_STEP} trials"
+                )));
+            }
+            if self.phase_started.is_none() {
+                self.phase_started = Some(now);
+            }
         }
-        self.last_now = Some(now);
 
-        if self.phase_started.is_none() {
-            self.phase_started = Some(now);
-        }
-
-        let mut resolution_outcome: Option<Outcome> = None;
         loop {
             let mut progressed = false;
             match self.phase {
                 GngPhase::Go | GngPhase::NoGo => {
                     let started = self.phase_started.unwrap();
                     if now - started >= self.response_window - TIME_TOL {
-                        let boundary = started + self.response_window;
-                        let (phase, label, slot) = if self.current_is_go {
-                            ("iti", "incorrect", &mut self.miss)
+                        let (boundary, label) = self.window_end(started);
+                        let (phase, place) = if self.current_is_go {
+                            ("iti", MISS)
                         } else {
-                            ("nogo", "correct_withhold", &mut self.correct_nogo_schedule)
+                            ("nogo", CORRECT_NOGO)
                         };
-                        if let Some(sched) = slot.as_mut() {
-                            let sub = if self.current_is_go {
-                                sched.step(boundary, None)?
-                            } else {
-                                step_correct(sched.as_mut(), self.stopped, boundary, None)?
-                            };
-                            let mut meta = alloc::collections::BTreeMap::new();
-                            meta.insert("phase".into(), MetaValue::Str(phase.into()));
-                            meta.insert(
-                                "trial_index".into(),
-                                MetaValue::Int(self.trial_index as i64),
-                            );
-                            meta.insert("trial_outcome".into(), MetaValue::Str(label.into()));
-                            resolution_outcome = Some(Outcome {
-                                reinforced: sub.reinforced,
-                                reinforcer: sub.reinforcer,
-                                meta,
-                            });
+                        if at.has(place) {
+                            let meta = self.meta(phase, Some(label));
+                            return Ok(self.ask(place, boundary, None, meta));
                         }
                         self.enter_iti(boundary, label);
                         progressed = true;
@@ -1397,27 +1533,22 @@ impl Schedule for GoNoGo {
             }
         }
 
-        if let Some(mut out) = resolution_outcome {
-            if event.is_none() {
+        if let Some(mut out) = self.resolution.take() {
+            if at.response.is_none() {
                 if self.pending_outcome_label == Some("incorrect") && self.miss_duration > 0.0 {
                     // A late step can already be past the timeout.
                     let phase = self.phase().into();
                     out.meta.insert("phase".into(), MetaValue::Str(phase));
                 }
                 self.pending_outcome_label = None;
-                return Ok(out);
+                return Ok(Next::Say(out));
             }
         }
 
-        let Some(ev) = event else {
-            return Ok(self.phase_only_outcome());
-        };
-
-        if matches!(self.phase, GngPhase::Go | GngPhase::NoGo) {
-            return self.handle_response(now, ev);
+        if at.response.is_some() && matches!(self.phase, GngPhase::Go | GngPhase::NoGo) {
+            return Ok(self.score_response(at));
         }
-
-        Ok(self.phase_only_outcome())
+        Ok(Next::Say(self.phase_only_outcome()))
     }
 
     fn state(&self) -> BTreeMap<String, MetaValue> {
@@ -1434,6 +1565,52 @@ impl Schedule for GoNoGo {
         state
     }
 
+    fn told(&mut self, note: Note, at: &mut At<'_>) {
+        if let Note::Reset | Note::Restart { .. } = note {
+            self.reset();
+        }
+        tell_outcomes(note, FALSE_ALARM, self.stopped, at);
+    }
+
+    fn wake(&self, _now: f64, _inside: &Inside<'_>) -> Wake {
+        // The next step names the phase, or how a trial ended.
+        let (Some(started), None) = (self.phase_started, self.pending_outcome_label) else {
+            return Wake::EVERY;
+        };
+        let (lasts, after) = match self.phase {
+            GngPhase::Go | GngPhase::NoGo => (self.response_window, 1),
+            GngPhase::Consequence => (self.outcome_duration, u64::MAX),
+            GngPhase::Iti => (self.iti, u64::MAX),
+        };
+        Wake {
+            time: early(started + lasts),
+            after,
+        }
+    }
+
+    /// The outcome schedules are only asked when a trial ends.
+    fn missed(&mut self, _place: usize, _missed: Missed) -> Option<Missed> {
+        None
+    }
+
+    fn takes(&self, _inside: &Inside<'_>) -> Takes {
+        Takes::ALL
+    }
+
+    fn quiet(
+        &self,
+        _now: f64,
+        _operandum: Option<&str>,
+        labels: &mut Labels,
+    ) -> Option<(usize, f64)> {
+        labels.add_all(self.meta(self.phase(), None));
+        None
+    }
+
+    as_any!();
+}
+
+impl Discrimination {
     fn reset(&mut self) {
         self.rng = make_rng(self.seed);
         self.phase_started = None;
@@ -1444,103 +1621,8 @@ impl Schedule for GoNoGo {
         } else {
             GngPhase::NoGo
         };
-        self.last_now = None;
         self.pending_outcome_label = None;
         self.stopped = 0.0;
-        if let Some(s) = self.correct_go_schedule.as_mut() {
-            s.reset();
-        }
-        if let Some(s) = self.correct_nogo_schedule.as_mut() {
-            s.reset();
-        }
-        if let Some(s) = self.false_alarm.as_mut() {
-            s.reset();
-        }
-        if let Some(s) = self.miss.as_mut() {
-            s.reset();
-        }
-    }
-
-    /// The outcome schedules keep their clocks; those with a reinforcer
-    /// duration wait only for what is left of the last reinforcer.
-    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        self.last_reinforcer(now, since_reinforcer);
-    }
-
-    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
-        // The schedules of the correct outcomes leave the timeouts out.
-        for schedule in [
-            &mut self.correct_go_schedule,
-            &mut self.correct_nogo_schedule,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            schedule.last_reinforcer(now - self.stopped, since);
-        }
-        for schedule in [&mut self.false_alarm, &mut self.miss]
-            .into_iter()
-            .flatten()
-        {
-            schedule.last_reinforcer(now, since);
-        }
-    }
-
-    fn leave(&mut self, now: f64) {
-        // The schedules of the correct outcomes leave the timeouts out.
-        for schedule in [
-            &mut self.correct_go_schedule,
-            &mut self.correct_nogo_schedule,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            schedule.leave(now - self.stopped);
-        }
-        for schedule in [&mut self.false_alarm, &mut self.miss]
-            .into_iter()
-            .flatten()
-        {
-            schedule.leave(now);
-        }
-    }
-
-    fn pass_over(&mut self, now: f64) -> Result<()> {
-        // The schedules of the correct outcomes leave the timeouts out.
-        for schedule in [
-            &mut self.correct_go_schedule,
-            &mut self.correct_nogo_schedule,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            schedule.pass_over(now - self.stopped)?;
-        }
-        for schedule in [&mut self.false_alarm, &mut self.miss]
-            .into_iter()
-            .flatten()
-        {
-            schedule.pass_over(now)?;
-        }
-        Ok(())
-    }
-
-    fn other_reinforcer(&mut self) {
-        for schedule in [
-            &mut self.correct_go_schedule,
-            &mut self.correct_nogo_schedule,
-        ]
-        .into_iter()
-        .flatten()
-        {
-            schedule.other_reinforcer();
-        }
-        for schedule in [&mut self.false_alarm, &mut self.miss]
-            .into_iter()
-            .flatten()
-        {
-            schedule.other_reinforcer();
-        }
     }
 }
 
@@ -1552,6 +1634,7 @@ impl Schedule for GoNoGo {
 mod tests {
     use super::*;
     use crate::schedules::{FR, FT};
+    use crate::types::ResponseEvent;
 
     fn ev(op: &str, now: f64) -> ResponseEvent {
         ResponseEvent::on(op, now)

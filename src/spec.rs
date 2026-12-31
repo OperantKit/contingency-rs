@@ -75,8 +75,12 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
+use alloc::collections::BTreeMap;
+use core::cell::RefCell;
+
 use serde_json::{Map, Value};
 
+use crate::json::{self, shown};
 use crate::schedules::{
     arithmetic, crf, geometric, richardson_roberts, AdjustingSchedule, AdjustingTarget,
     Alternative, Chained, ChangeoverPunish, Concurrent, Conjunctive, Correction, DeltaP,
@@ -146,9 +150,71 @@ pub const SPEC_TYPES: [&str; 39] = [
 /// parameter of the wrong JSON type, or holds a value the schedule's
 /// constructor rejects.
 pub fn from_spec(spec: &Value) -> Result<Box<dyn Schedule>> {
-    let obj = spec
-        .as_object()
-        .ok_or_else(|| config(format!("schedule spec must be an object, got {spec}")))?;
+    // Every spec stands after the specs around it, so in reverse order what is
+    // inside a schedule is built before it.
+    let mut specs = vec![spec];
+    let mut next = 0;
+    while let Some(&around) = specs.get(next) {
+        specs.extend(specs_inside(around));
+        next += 1;
+    }
+    let built = Built::default();
+    for &inside in specs[1..].iter().rev() {
+        let schedule = build(inside, &built);
+        built.borrow_mut().insert(inside, schedule);
+    }
+    build(spec, &built)
+}
+
+/// Build a boxed [`Schedule`] from the JSON text of a schedule spec.
+///
+/// Schedules can nest as deep as memory allows. `serde_json` stops reading
+/// at 128 levels, and drops a value on the call stack.
+///
+/// # Errors
+///
+/// Returns [`ContingencyError::Config`] when the text is not JSON, and for
+/// what [`from_spec`] rejects.
+pub fn from_spec_str(json: &str) -> Result<Box<dyn Schedule>> {
+    let spec = json::read(json).map_err(|e| config(format!("invalid JSON: {e}")))?;
+    from_spec(&spec)
+}
+
+/// The schedules built so far, and the errors, until the schedule around them
+/// asks for them.
+type Built = RefCell<BTreeMap<*const Value, Result<Box<dyn Schedule>>>>;
+
+fn is_spec(value: &Value) -> bool {
+    value.get("type").is_some_and(Value::is_string)
+}
+
+/// The specs in the parameters of `spec`, without those inside them.
+fn specs_inside(spec: &Value) -> Vec<&Value> {
+    let mut found = Vec::new();
+    let mut look: Vec<&Value> = spec.get("params").into_iter().collect();
+    while let Some(value) = look.pop() {
+        match value {
+            Value::Object(map) => look.extend(map.values().filter(|v| !is_spec(v))),
+            Value::Array(list) => look.extend(list.iter().filter(|v| !is_spec(v))),
+            _ => continue,
+        }
+        match value {
+            Value::Object(map) => found.extend(map.values().filter(|v| is_spec(v))),
+            Value::Array(list) => found.extend(list.iter().filter(|v| is_spec(v))),
+            _ => {}
+        }
+    }
+    found
+}
+
+/// Build the schedule of `spec`; what is inside it is in `built`.
+fn build(spec: &Value, built: &Built) -> Result<Box<dyn Schedule>> {
+    let obj = spec.as_object().ok_or_else(|| {
+        config(format!(
+            "schedule spec must be an object, got {}",
+            shown(spec)
+        ))
+    })?;
     let ty = obj
         .get("type")
         .and_then(Value::as_str)
@@ -159,14 +225,16 @@ pub fn from_spec(spec: &Value) -> Result<Box<dyn Schedule>> {
         Some(Value::Object(m)) => m,
         Some(other) => {
             return Err(config(format!(
-                "{ty}: \"params\" must be an object, got {other}"
+                "{ty}: \"params\" must be an object, got {}",
+                shown(other)
             )))
         }
     };
-    let p = Params { ty, map: params };
-
-    // Each type that holds other schedules is built in a function of its own,
-    // so the stack frame of a nested schedule is only as large as its own type.
+    let p = Params {
+        ty,
+        map: params,
+        built,
+    };
     match ty {
         "Timeout" | "ResponseCost" => build_wrapper(&p),
         "Concurrent" => build_concurrent(&p),
@@ -183,7 +251,6 @@ pub fn from_spec(spec: &Value) -> Result<Box<dyn Schedule>> {
 // -----------------------------------------------------------------------------
 
 /// A type that holds no other schedule (a `LimitedHold` holds an atomic one).
-#[inline(never)]
 fn build_leaf(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
     let ty = p.ty;
     let schedule: Box<dyn Schedule> = match ty {
@@ -208,7 +275,7 @@ fn build_leaf(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
             p.req_f64("p_nor")?,
             p.opt_u64("seed")?,
         )?),
-        "LimitedHold" => build_limited_hold(p.req_spec_value("inner")?, p.req_f64("hold")?)?,
+        "LimitedHold" => build_limited_hold(p, p.req_spec_value("inner")?, p.req_f64("hold")?)?,
         "DRO" => {
             let mode = match p.opt_str("dro_type")?.unwrap_or("resetting") {
                 "resetting" => DroMode::Resetting,
@@ -300,7 +367,6 @@ fn build_leaf(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
 }
 
 /// `Timeout` or `ResponseCost`.
-#[inline(never)]
 fn build_wrapper(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
     let ty = p.ty;
     let schedule: Box<dyn Schedule> = match ty {
@@ -321,21 +387,20 @@ fn build_wrapper(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
 }
 
 /// `Concurrent`.
-#[inline(never)]
 fn build_concurrent(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
     let ty = p.ty;
     let schedule: Box<dyn Schedule> = match ty {
         "Concurrent" => {
             let mut components: IndexMap<String, Box<dyn Schedule>> = IndexMap::default();
             for (key, cspec) in p.req_object("components")? {
-                components.insert(key.clone(), nested(ty, "components", cspec)?);
+                components.insert(key.clone(), p.nested("components", cspec)?);
             }
             let punish = match p.opt_object("punish")? {
                 None => None,
                 Some(map) => {
                     let mut out: IndexMap<String, Box<dyn Schedule>> = IndexMap::default();
                     for (key, pspec) in map {
-                        out.insert(key.clone(), nested(ty, "punish", pspec)?);
+                        out.insert(key.clone(), p.nested("punish", pspec)?);
                     }
                     Some(out)
                 }
@@ -347,11 +412,9 @@ fn build_concurrent(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
                 (Some(_), Some(_)) => {
                     return Err(config(format!("{ty}: {CHANGEOVER_FORMS_CONFLICT}")));
                 }
-                (Some(cspec), None) => Some(ChangeoverPunish::All(nested(
-                    ty,
-                    "punish_changeover",
-                    cspec,
-                )?)),
+                (Some(cspec), None) => {
+                    Some(ChangeoverPunish::All(p.nested("punish_changeover", cspec)?))
+                }
                 (None, Some(_)) => Some(ChangeoverPunish::Directional(
                     p.req_punish_directional("punish_directional")?,
                 )),
@@ -375,7 +438,6 @@ fn build_concurrent(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
 }
 
 /// A type that holds two schedules.
-#[inline(never)]
 fn build_pair(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
     let ty = p.ty;
     let schedule: Box<dyn Schedule> = match ty {
@@ -539,7 +601,6 @@ fn build_mixed(p: &Params<'_>) -> Result<Mixed> {
 }
 
 /// A type that holds a list of schedules.
-#[inline(never)]
 fn build_list(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
     let ty = p.ty;
     let schedule: Box<dyn Schedule> = match ty {
@@ -556,7 +617,6 @@ fn build_list(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
 }
 
 /// `MatchingToSample`.
-#[inline(never)]
 fn build_matching_to_sample(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
     let ty = p.ty;
     let schedule: Box<dyn Schedule> = match ty {
@@ -615,7 +675,6 @@ fn build_matching_to_sample(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
 }
 
 /// `GoNoGo`.
-#[inline(never)]
 fn build_go_no_go(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
     let ty = p.ty;
     let schedule: Box<dyn Schedule> = match ty {
@@ -646,10 +705,11 @@ fn build_go_no_go(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
 
 /// `LimitedHold<S>` is generic over `S: ArmableSchedule`, so the inner
 /// spec's type tag picks the concrete type here.
-fn build_limited_hold(inner: &Value, hold: f64) -> Result<Box<dyn Schedule>> {
+fn build_limited_hold(around: &Params<'_>, inner: &Value, hold: f64) -> Result<Box<dyn Schedule>> {
     let obj = inner.as_object().ok_or_else(|| {
         config(format!(
-            "LimitedHold: \"inner\" must be an object, got {inner}"
+            "LimitedHold: \"inner\" must be an object, got {}",
+            shown(inner)
         ))
     })?;
     let ty = obj
@@ -662,11 +722,16 @@ fn build_limited_hold(inner: &Value, hold: f64) -> Result<Box<dyn Schedule>> {
         Some(Value::Object(m)) => m,
         Some(other) => {
             return Err(config(format!(
-                "{ty}: \"params\" must be an object, got {other}"
+                "{ty}: \"params\" must be an object, got {}",
+                shown(other)
             )))
         }
     };
-    let p = Params { ty, map };
+    let p = Params {
+        ty,
+        map,
+        built: around.built,
+    };
     match ty {
         "FI" => Ok(Box::new(LimitedHold::new(build_fi(&p)?, hold)?)),
         "VI" => Ok(Box::new(LimitedHold::new(build_vi(&p)?, hold)?)),
@@ -749,21 +814,26 @@ fn config(msg: String) -> ContingencyError {
     ContingencyError::Config(msg)
 }
 
-fn nested(ty: &str, key: &str, value: &Value) -> Result<Box<dyn Schedule>> {
-    from_spec(value).map_err(|e| match e {
-        ContingencyError::Config(msg) => config(format!("{ty}.{key}: {msg}")),
-        other => other,
-    })
-}
-
 /// A spec's `params` object, tagged with its `type` for error messages.
 /// A key holding JSON `null` reads the same as an absent key.
 struct Params<'a> {
     ty: &'a str,
     map: &'a Map<String, Value>,
+    built: &'a Built,
 }
 
 impl<'a> Params<'a> {
+    /// The schedule of a spec among the parameters.
+    fn nested(&self, key: &str, value: &Value) -> Result<Box<dyn Schedule>> {
+        let built = self.built.borrow_mut().remove(&core::ptr::from_ref(value));
+        // What is no spec was not built, and building it gives the error.
+        let built = built.unwrap_or_else(|| build(value, self.built));
+        built.map_err(|e| match e {
+            ContingencyError::Config(msg) => config(format!("{}.{key}: {msg}", self.ty)),
+            other => other,
+        })
+    }
+
     fn get(&self, key: &str) -> Option<&'a Value> {
         match self.map.get(key) {
             None | Some(Value::Null) => None,
@@ -777,8 +847,9 @@ impl<'a> Params<'a> {
 
     fn wrong_type(&self, key: &str, expected: &str, got: &Value) -> ContingencyError {
         config(format!(
-            "{}: param {key:?} must be {expected}, got {got}",
-            self.ty
+            "{}: param {key:?} must be {expected}, got {}",
+            self.ty,
+            shown(got)
         ))
     }
 
@@ -1033,7 +1104,7 @@ impl<'a> Params<'a> {
                     self.ty, pair.0, pair.1
                 )));
             }
-            out.insert(pair, nested(self.ty, key, sspec)?);
+            out.insert(pair, self.nested(key, sspec)?);
         }
         Ok(out)
     }
@@ -1090,11 +1161,11 @@ impl<'a> Params<'a> {
     }
 
     fn req_schedule(&self, key: &str) -> Result<Box<dyn Schedule>> {
-        nested(self.ty, key, self.req_spec_value(key)?)
+        self.nested(key, self.req_spec_value(key)?)
     }
 
     fn opt_schedule(&self, key: &str) -> Result<Option<Box<dyn Schedule>>> {
-        self.get(key).map(|v| nested(self.ty, key, v)).transpose()
+        self.get(key).map(|v| self.nested(key, v)).transpose()
     }
 
     fn req_schedule_list(&self, key: &str) -> Result<Vec<Box<dyn Schedule>>> {
@@ -1102,7 +1173,7 @@ impl<'a> Params<'a> {
         v.as_array()
             .ok_or_else(|| self.wrong_type(key, "an array of schedule specs", v))?
             .iter()
-            .map(|c| nested(self.ty, key, c))
+            .map(|c| self.nested(key, c))
             .collect()
     }
 }

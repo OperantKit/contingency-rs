@@ -88,7 +88,7 @@ use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
 use crate::helpers::fleshler_hoffman::{check_intervals, generate_intervals};
 use crate::helpers::py_random::PyRandom;
-use crate::schedule::{probe_on_clone, ArmableSchedule, Schedule};
+use crate::schedule::{probe_on_clone, ArmableSchedule, Schedule, Wake};
 use crate::schedules::time_based::{check_passed, Timing};
 use crate::types::{Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
@@ -152,6 +152,16 @@ impl Presentation {
     fn available(&self, due: f64) -> f64 {
         let during = due + TIME_TOL >= self.began;
         if self.duration > 0.0 && self.by_the_clock() && during {
+            due.max(self.ends)
+        } else {
+            due
+        }
+    }
+
+    /// When a response can take the opportunity due at `due`, as far as is
+    /// known at `mark`.
+    fn available_from(&self, due: f64, mark: f64) -> f64 {
+        if self.in_progress(mark) {
             due.max(self.ends)
         } else {
             due
@@ -301,6 +311,19 @@ impl Schedule for FI {
         }
 
         Ok(Outcome::empty())
+    }
+
+    fn wake(&self) -> Wake {
+        let due = self
+            .presentation
+            .available_from(self.arm_time, self.clock_mark);
+        // A step without a response changes nothing, even when it is late.
+        set_up_wake(due, self.clock_mark)
+    }
+
+    fn missed(&mut self, last: f64, _responses: u64) {
+        self.last_now = Some(last);
+        self.clock_mark = last;
     }
 
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {
@@ -553,6 +576,22 @@ impl Schedule for VI {
         Ok(Outcome::empty())
     }
 
+    fn wake(&self) -> Wake {
+        let due = self
+            .presentation
+            .available_from(self.arm_time, self.clock_mark);
+        if self.presentation.by_the_clock() && self.clock_mark + TIME_TOL >= due {
+            // A step that is too late is an error.
+            return Wake::EVERY;
+        }
+        set_up_wake(due, self.clock_mark)
+    }
+
+    fn missed(&mut self, last: f64, _responses: u64) {
+        self.last_now = Some(last);
+        self.clock_mark = last;
+    }
+
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {
         probe_on_clone(self, now, event)
     }
@@ -718,6 +757,14 @@ impl Schedule for RI {
         }
 
         Ok(Outcome::empty())
+    }
+
+    fn wake(&self) -> Wake {
+        set_up_wake(self.arm_time, self.last_now.unwrap_or(f64::NEG_INFINITY))
+    }
+
+    fn missed(&mut self, last: f64, _responses: u64) {
+        self.last_now = Some(last);
     }
 
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {
@@ -897,6 +944,22 @@ impl<S: ArmableSchedule> Schedule for LimitedHold<S> {
 // ---------------------------------------------------------------------------
 // Internal helpers
 // ---------------------------------------------------------------------------
+
+/// [`Schedule::wake`] of a schedule whose reinforcer is set up at `due`, when
+/// its clock is at `mark`. From then on it waits for a response.
+fn set_up_wake(due: f64, mark: f64) -> Wake {
+    if mark + TIME_TOL >= due {
+        Wake {
+            time: f64::INFINITY,
+            after: 1,
+        }
+    } else {
+        Wake {
+            time: due,
+            after: u64::MAX,
+        }
+    }
+}
 
 fn make_master_rng(seed: Option<u64>) -> PyRandom {
     PyRandom::from_optional_seed(seed)

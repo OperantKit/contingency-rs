@@ -24,13 +24,12 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
-use alloc::collections::BTreeMap;
 use core::fmt;
 
 use crate::errors::ContingencyError;
 use crate::schedule::Schedule;
 use crate::schedules::sequence::Alternation;
-use crate::types::{MetaValue, Outcome, ResponseEvent};
+use crate::schedules::table::{schedule_by_table, Table};
 use crate::Result;
 
 /// Mixed (`mix`) compound schedule.
@@ -40,13 +39,13 @@ use crate::Result;
 /// is active at a time. The active index is exposed as
 /// `Outcome.meta["current_component"] = Int(index)`.
 pub struct Mixed {
-    alternation: Alternation,
+    table: Table,
 }
 
 impl fmt::Debug for Mixed {
     fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
         let mut out = f.debug_struct("Mixed");
-        self.alternation.debug_fields(&mut out);
+        self.rule().debug_fields(self.table.last_now(), &mut out);
         out.finish()
     }
 }
@@ -61,18 +60,22 @@ impl Mixed {
             )));
         }
         Ok(Self {
-            alternation: Alternation::new(components),
+            table: Alternation::table(components, None),
         })
+    }
+
+    fn rule(&self) -> &Alternation {
+        self.table.rule()
     }
 
     /// Number of component schedules.
     pub fn n_components(&self) -> usize {
-        self.alternation.n_components()
+        self.rule().n_components()
     }
 
     /// Index of the currently active component.
     pub fn active_index(&self) -> usize {
-        self.alternation.active_index()
+        self.rule().active_index()
     }
 
     /// Change components every `duration` time units instead of after
@@ -85,7 +88,8 @@ impl Mixed {
     /// Returns [`ContingencyError::Config`] unless `duration` is finite
     /// and positive.
     pub fn with_component_duration(mut self, duration: f64) -> Result<Self> {
-        self.alternation.set_component_duration(duration)?;
+        self.table
+            .change(|rule: &mut Alternation| rule.set_component_duration(duration))?;
         Ok(self)
     }
 
@@ -93,7 +97,8 @@ impl Mixed {
     /// [`Multiple::with_random_order`](super::Multiple::with_random_order)
     /// does.
     pub fn with_random_order(mut self, seed: Option<u64>) -> Self {
-        self.alternation.set_random_order(seed);
+        self.table
+            .change(|rule: &mut Alternation| rule.set_random_order(seed));
         self
     }
 
@@ -106,7 +111,8 @@ impl Mixed {
     /// Returns [`ContingencyError::Config`] if `max` is 0 or the order is
     /// not random.
     pub fn with_max_in_a_row(mut self, max: u32) -> Result<Self> {
-        self.alternation.set_max_in_a_row(max)?;
+        self.table
+            .change(|rule: &mut Alternation| rule.set_max_in_a_row(max))?;
         Ok(self)
     }
 
@@ -118,7 +124,8 @@ impl Mixed {
     ///
     /// Returns [`ContingencyError::Config`] if `presentations` is 0.
     pub fn with_per_session(mut self, presentations: u32) -> Result<Self> {
-        self.alternation.set_per_session(presentations)?;
+        self.table
+            .change(|rule: &mut Alternation| rule.set_per_session(presentations))?;
         Ok(self)
     }
 
@@ -131,7 +138,9 @@ impl Mixed {
     ///
     /// Returns [`ContingencyError::Config`] if a component cannot tell.
     pub fn with_delay_finished(mut self) -> Result<Self> {
-        self.alternation.set_finish_delay()?;
+        let cannot_tell = self.table.cannot_tell();
+        self.table
+            .change(|rule: &mut Alternation| rule.set_finish_delay(cannot_tell))?;
         Ok(self)
     }
 
@@ -143,7 +152,9 @@ impl Mixed {
     ///
     /// Returns [`ContingencyError::Config`] if a component cannot tell.
     pub fn with_unobtained_cancelled(mut self) -> Result<Self> {
-        self.alternation.set_cancel_unobtained()?;
+        let cannot_tell = self.table.cannot_tell();
+        self.table
+            .change(|rule: &mut Alternation| rule.set_cancel_unobtained(cannot_tell))?;
         Ok(self)
     }
 
@@ -155,7 +166,8 @@ impl Mixed {
     /// Returns [`ContingencyError::Config`] unless `duration` is finite
     /// and not negative.
     pub fn with_blackout(mut self, duration: f64) -> Result<Self> {
-        self.alternation.set_blackout(duration)?;
+        self.table
+            .change(|rule: &mut Alternation| rule.set_blackout(duration))?;
         Ok(self)
     }
 
@@ -180,114 +192,69 @@ impl Mixed {
     /// Returns [`ContingencyError::Config`] unless there is one duration
     /// per component, each finite and not negative.
     pub fn with_reinforcer_durations(mut self, durations: Vec<f64>) -> Result<Self> {
-        self.alternation.set_reinforcer_durations(durations)?;
+        self.table
+            .change(|rule: &mut Alternation| rule.set_reinforcer_durations(durations))?;
         Ok(self)
     }
 
     /// Time units each component stays in force, if components change
     /// by time.
     pub fn component_duration(&self) -> Option<f64> {
-        self.alternation.component_duration()
+        self.rule().component_duration()
     }
 
     /// Whether the next component is chosen at random.
     pub fn is_random_order(&self) -> bool {
-        self.alternation.is_random_order()
+        self.rule().is_random_order()
     }
 
     /// How many times in a row a component can be presented, if limited.
     pub fn max_in_a_row(&self) -> Option<u32> {
-        self.alternation.max_in_a_row()
+        self.rule().max_in_a_row()
     }
 
     /// Presentations of each component, if limited.
     pub fn per_session(&self) -> Option<u32> {
-        self.alternation.per_session()
+        self.rule().per_session()
     }
 
     /// Whether every component has been presented
     /// [`Mixed::per_session`] times.
     pub fn is_finished(&self) -> bool {
-        self.alternation.is_finished()
+        self.rule().is_finished()
     }
 
     /// Whether a component goes on until the reinforcer of a delay in
     /// progress.
     pub fn finishes_delay(&self) -> bool {
-        self.alternation.finishes_delay()
+        self.rule().finishes_delay()
     }
 
     /// Whether a reinforcer that was not obtained is cancelled at the end
     /// of a presentation.
     pub fn cancels_unobtained(&self) -> bool {
-        self.alternation.cancels_unobtained()
+        self.rule().cancels_unobtained()
     }
 
     /// How long the blackout between two components lasts, if there is one.
     pub fn blackout(&self) -> Option<f64> {
-        self.alternation.blackout()
+        self.rule().blackout()
     }
 
     /// How long the clocks stop after a reinforcer of each component, if
     /// they do.
     pub fn reinforcer_durations(&self) -> Option<&[f64]> {
-        self.alternation.reinforcer_durations()
+        self.rule().reinforcer_durations()
     }
 }
 
-impl Schedule for Mixed {
-    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        let (index, mut outcome) = self.alternation.step(now, event)?;
-        if let Some(index) = index {
-            outcome.meta.insert(
-                "current_component".to_string(),
-                MetaValue::Int(index as i64),
-            );
-        }
-        Ok(outcome)
-    }
-
-    fn state(&self) -> BTreeMap<String, MetaValue> {
-        self.alternation.state()
-    }
-
-    fn reset(&mut self) {
-        self.alternation.reset();
-    }
-
-    fn restart(&mut self, now: f64, _reinforced: bool) {
-        self.alternation.restart(now);
-    }
-
-    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        self.alternation.activate(now, since_reinforcer);
-    }
-
-    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
-        self.alternation.last_reinforcer(now, since);
-    }
-
-    fn leave(&mut self, now: f64) {
-        self.alternation.leave(now);
-    }
-
-    fn pass_over(&mut self, now: f64) -> Result<()> {
-        self.alternation.pass_over(now)
-    }
-
-    fn other_reinforcer(&mut self) {
-        self.alternation.other_reinforcer();
-    }
-
-    fn start_over(&mut self) {
-        self.alternation.start_over();
-    }
-}
+schedule_by_table!(Mixed);
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::schedules::FR;
+    use crate::types::{MetaValue, Outcome, ResponseEvent};
 
     fn respond(s: &mut Mixed, now: f64) -> Outcome {
         let ev = ResponseEvent::new(now);

@@ -61,10 +61,11 @@
 #[allow(unused_imports)]
 use crate::prelude::*;
 
-use crate::helpers::checks::{check_event, check_time};
-use crate::schedule::Schedule;
-use crate::schedules::tracked::Tracked;
-use crate::types::{MetaValue, Outcome, Reinforcer, ResponseEvent};
+use crate::schedule::{Schedule, Wake};
+use crate::schedules::table::{
+    as_any, schedule_by_table, At, Inside, Labels, Missed, Next, Note, Rule, Table, Takes,
+};
+use crate::types::{MetaValue, Outcome, Reinforcer};
 use crate::Result;
 
 /// Conjunctive (AND) compound schedule of two components.
@@ -79,59 +80,25 @@ use crate::Result;
 /// reinforcement. *Journal of the Experimental Analysis of Behavior,
 /// 1*(1), 15-24. https://doi.org/10.1901/jeab.1958.1-15
 pub struct Conjunctive {
-    first: Held,
-    second: Held,
-    last_now: Option<f64>,
+    table: Table,
 }
 
-/// A component together with whether it has been satisfied since the
-/// preceding reinforcement.
-struct Held {
-    component: Tracked,
+/// Places: the first component, the second.
+#[derive(Default)]
+struct Both {
+    sides: [Side; 2],
+    /// The one asked last in the step in progress.
+    asked: Option<usize>,
+}
+
+#[derive(Default)]
+struct Side {
+    /// It has been satisfied since the preceding reinforcement.
     satisfied: bool,
-}
-
-impl Held {
-    fn new(inner: Box<dyn Schedule>) -> Self {
-        Self {
-            component: Tracked::new(inner),
-            satisfied: false,
-        }
-    }
-
-    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<()> {
-        if self.satisfied {
-            return self.component.pass_over(now);
-        }
-        self.satisfied = self.component.step(now, event)?.reinforced;
-        Ok(())
-    }
-
-    fn leave(&mut self, now: f64) {
-        if self.satisfied {
-            // If it is too much, the next step says so.
-            let _ = self.component.pass_over(now);
-        }
-        self.component.leave(now);
-    }
-
-    fn reset(&mut self) {
-        self.component.reset();
-        self.satisfied = false;
-    }
-
-    fn restart(&mut self, now: f64) {
-        self.component.restart(now);
-        self.satisfied = false;
-    }
-
-    /// Start the next cycle at the reinforcer that the conjunctive
-    /// delivers at `now`: the time schedules run from it, not from the
-    /// next step.
-    fn deliver(&mut self, now: f64) {
-        self.restart(now);
-        self.component.activate(now, Some(0.0));
-    }
+    /// It has let time pass over since ([`Schedule::pass_over`]).
+    passed: bool,
+    /// The time that it has yet to let pass over.
+    owed: Option<f64>,
 }
 
 impl Conjunctive {
@@ -140,79 +107,129 @@ impl Conjunctive {
         // Both arguments implement Schedule at the type level; no
         // runtime isinstance check needed. The `Result` return type
         // mirrors other schedule constructors for API uniformity.
+        let rule = Both::default();
         Ok(Self {
-            first: Held::new(first),
-            second: Held::new(second),
-            last_now: None,
+            table: Table::new(rule, vec![Some(first), Some(second)]),
         })
     }
 }
 
-impl Schedule for Conjunctive {
-    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
-        self.last_now = Some(now);
+schedule_by_table!(Conjunctive);
 
-        self.first.step(now, event)?;
-        self.second.step(now, event)?;
-
-        if self.first.satisfied && self.second.satisfied {
-            self.first.deliver(now);
-            self.second.deliver(now);
-            let mut out = Outcome {
-                reinforced: true,
-                reinforcer: Some(Reinforcer::at(now)),
-                ..Outcome::default()
-            };
-            out.meta
-                .insert("conjunctive".to_string(), MetaValue::Bool(true));
-            return Ok(out);
+impl Rule for Both {
+    fn step(&mut self, place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
+        if place == 0 {
+            self.asked = None;
         }
-        Ok(Outcome::empty())
+        if let (Some(said), Some(asked)) = (said, self.asked) {
+            self.sides[asked].satisfied = said.reinforced;
+        }
+        for i in self.asked.map_or(0, |asked| asked + 1)..2 {
+            let side = &mut self.sides[i];
+            if !side.satisfied {
+                self.asked = Some(i);
+                return Ok(at.ask(i));
+            }
+            if side.passed && at.is_idle(i) {
+                side.owed = Some(at.now);
+                continue;
+            }
+            side.passed = true;
+            side.owed = None;
+            at.tell_unasked(i, Note::PassOver(at.now))?;
+        }
+        if !self.sides.iter().all(|side| side.satisfied) {
+            return Ok(Next::Say(Outcome::empty()));
+        }
+        // Start the next cycle at the reinforcer: the time schedules run from
+        // it, not from the next step.
+        for (i, side) in self.sides.iter_mut().enumerate() {
+            if side.owed.is_some() {
+                at.pass_and_restart(i, at.now);
+            } else {
+                at.restart(i, at.now, 1);
+            }
+            *side = Side::default();
+            at.say(i, Note::Activate(at.now, Some(0.0)));
+        }
+        at.tell_later()?;
+        let out = Outcome {
+            reinforced: true,
+            reinforcer: Some(Reinforcer::at(at.now)),
+            ..Outcome::default()
+        };
+        Ok(Next::Say(
+            out.with_meta("conjunctive", MetaValue::Bool(true)),
+        ))
     }
 
-    fn reset(&mut self) {
-        self.first.reset();
-        self.second.reset();
-        self.last_now = None;
+    fn told(&mut self, note: Note, at: &mut At<'_>) {
+        for (i, side) in self.sides.iter_mut().enumerate() {
+            let owed = side.owed.take();
+            let until = match note {
+                Note::Leave(now) if side.satisfied => Some(now),
+                Note::Reset | Note::PassOver(_) => None,
+                _ => owed,
+            };
+            if let Some(until) = until {
+                at.say(i, Note::PassOver(until));
+            }
+            if let Note::Reset | Note::Restart { .. } = note {
+                *side = Side::default();
+            }
+            match note {
+                Note::Restart { now, times, .. } => at.restart(i, now, times),
+                Note::CancelSetUp(_) => {}
+                note => at.say(i, note),
+            }
+        }
     }
 
-    fn restart(&mut self, now: f64, _reinforced: bool) {
-        self.first.restart(now);
-        self.second.restart(now);
-        self.last_now = None;
+    fn wake(&self, _now: f64, inside: &Inside<'_>) -> Wake {
+        let side = |i: usize| {
+            let Side {
+                satisfied, passed, ..
+            } = self.sides[i];
+            match (satisfied, passed) {
+                (false, _) => inside.wake(i),
+                (true, false) => Wake::EVERY,
+                // What is set up is dropped, when its time comes.
+                (true, true) => Wake {
+                    after: u64::MAX,
+                    ..inside.wake(i)
+                },
+            }
+        };
+        side(0).or(side(1))
     }
 
-    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        self.first.component.activate(now, since_reinforcer);
-        self.second.component.activate(now, since_reinforcer);
+    fn takes(&self, inside: &Inside<'_>) -> Takes {
+        let side = |i: usize| match self.sides[i].satisfied {
+            true => Takes::ALL,
+            false => inside.takes(i),
+        };
+        side(0).and(side(1))
     }
 
-    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
-        self.first.component.last_reinforcer(now, since);
-        self.second.component.last_reinforcer(now, since);
+    fn missed(&mut self, place: usize, missed: Missed) -> Option<Missed> {
+        let side = &mut self.sides[place];
+        if side.satisfied {
+            side.owed = Some(missed.last);
+            return None;
+        }
+        Some(missed)
     }
 
-    fn leave(&mut self, now: f64) {
-        self.first.leave(now);
-        self.second.leave(now);
+    fn quiet(
+        &self,
+        _now: f64,
+        _operandum: Option<&str>,
+        _labels: &mut Labels,
+    ) -> Option<(usize, f64)> {
+        None
     }
 
-    fn pass_over(&mut self, now: f64) -> Result<()> {
-        self.first.component.pass_over(now)?;
-        self.second.component.pass_over(now)
-    }
-
-    fn other_reinforcer(&mut self) {
-        self.first.component.other_reinforcer();
-        self.second.component.other_reinforcer();
-    }
-
-    fn start_over(&mut self) {
-        self.first.component.start_over();
-        self.second.component.start_over();
-    }
+    as_any!();
 }
 
 #[cfg(test)]
@@ -220,6 +237,7 @@ mod tests {
     use super::*;
     use crate::errors::ContingencyError;
     use crate::schedules::{LimitedHold, FI, FR, FT, RI, RR, VI, VR};
+    use crate::types::ResponseEvent;
 
     fn respond(s: &mut Conjunctive, now: f64) -> Outcome {
         let ev = ResponseEvent::new(now);

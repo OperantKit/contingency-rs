@@ -671,7 +671,7 @@ pub unsafe extern "C" fn opk_from_spec(spec_json: *const c_char) -> *mut OpkSche
             return std::ptr::null_mut();
         }
     };
-    let value: serde_json::Value = match serde_json::from_str(&text) {
+    let value = match crate::json::read(&text) {
         Ok(v) => v,
         Err(e) => {
             set_last_error(format!("opk_from_spec: invalid JSON: {e}"));

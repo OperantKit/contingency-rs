@@ -27,7 +27,7 @@
 use std::collections::BTreeMap;
 
 use pyo3::basic::CompareOp;
-use pyo3::exceptions::{PyRuntimeError, PyTypeError, PyValueError};
+use pyo3::exceptions::{PyRecursionError, PyRuntimeError, PyTypeError, PyValueError};
 use pyo3::prelude::*;
 use pyo3::types::{PyBool, PyDict, PyFloat, PyInt, PyList, PyString, PyTuple, PyType};
 use pyo3::wrap_pyfunction;
@@ -35,6 +35,7 @@ use pyo3::wrap_pyfunction;
 use indexmap::IndexMap;
 
 use crate::{
+    json::{self, Json, Open},
     respondent,
     schedule::ArmableSchedule,
     schedules::{self, DroMode, LimitedHold, ProgressiveRatio, StepFn},
@@ -762,22 +763,91 @@ fn pr_richardson_roberts() -> PyResult<PySchedule> {
 // Spec entry point
 // ---------------------------------------------------------------------------
 
+/// A dict or list that is not read to its end yet.
+struct Reading<'py> {
+    open: Open,
+    /// The keys and values that are left, the last one first.
+    rest: Vec<(String, Bound<'py, PyAny>)>,
+}
+
+/// [`spec_value_from_py`] for a value too deep for `json.dumps`, which has
+/// found no cycle in it.
+fn deep_value_from_py<'py>(
+    spec: &Bound<'py, PyAny>,
+    scalar: &dyn Fn(&Bound<'_, PyAny>) -> PyResult<String>,
+) -> PyResult<Json> {
+    let begin = |value: &Bound<'py, PyAny>| -> PyResult<Option<Reading<'py>>> {
+        let (open, mut rest) = if let Ok(dict) = value.downcast::<PyDict>() {
+            let entries = dict.iter().map(|(key, value)| Ok((key.extract()?, value)));
+            (
+                Open::Object(Vec::new(), String::new()),
+                entries.collect::<PyResult<Vec<_>>>()?,
+            )
+        } else if value.is_instance_of::<PyList>() || value.is_instance_of::<PyTuple>() {
+            let items = value.iter()?.map(|item| Ok((String::new(), item?)));
+            (
+                Open::Array(Vec::new()),
+                items.collect::<PyResult<Vec<_>>>()?,
+            )
+        } else {
+            return Ok(None);
+        };
+        rest.reverse();
+        Ok(Some(Reading { open, rest }))
+    };
+    let mut reading: Vec<Reading<'py>> = Vec::new();
+    let mut item = spec.clone();
+    loop {
+        let mut value = match begin(&item)? {
+            Some(inner) => {
+                reading.push(inner);
+                None
+            }
+            None => Some(json::read(&scalar(&item)?).map_err(PyValueError::new_err)?),
+        };
+        // Go on with the innermost. What is at its end belongs to what is
+        // around it.
+        item = loop {
+            let innermost = match (reading.last_mut(), value.take()) {
+                (None, value) => return Ok(value.unwrap_or_default()),
+                (Some(innermost), Some(value)) => {
+                    innermost.open.add(value);
+                    innermost
+                }
+                (Some(innermost), None) => innermost,
+            };
+            if let Some((key, item)) = innermost.rest.pop() {
+                innermost.open.set_key(key);
+                break item;
+            }
+            value = reading.pop().map(|r| r.open.close());
+        };
+    }
+}
+
 /// Parse a spec given as a JSON string or as a JSON-compatible Python
 /// value (dict / list / str / int / float / bool / None).
-fn spec_value_from_py(spec: &Bound<'_, PyAny>) -> PyResult<serde_json::Value> {
+fn spec_value_from_py(spec: &Bound<'_, PyAny>) -> PyResult<Json> {
     let text: String = if spec.is_instance_of::<PyString>() {
         spec.extract()?
     } else {
-        let json = spec.py().import_bound("json")?;
+        let dumps = spec.py().import_bound("json")?.getattr("dumps")?;
         let kwargs = PyDict::new_bound(spec.py());
         kwargs.set_item("allow_nan", false)?;
-        json.call_method("dumps", (spec,), Some(&kwargs))
-            .map_err(|e| {
-                PyValueError::new_err(format!("schedule spec is not JSON-serialisable: {e}"))
-            })?
-            .extract()?
+        let text = |value: &Bound<'_, PyAny>| -> PyResult<String> {
+            dumps.call((value,), Some(&kwargs))?.extract()
+        };
+        let refused = |e: PyErr| {
+            PyValueError::new_err(format!("schedule spec is not JSON-serialisable: {e}"))
+        };
+        match text(spec) {
+            Err(e) if e.is_instance_of::<PyRecursionError>(spec.py()) => {
+                return deep_value_from_py(spec, &text).map_err(refused);
+            }
+            text => text.map_err(refused)?,
+        }
     };
-    serde_json::from_str(&text)
+    json::read(&text)
         .map_err(|e| PyValueError::new_err(format!("schedule spec is not valid JSON: {e}")))
 }
 
@@ -857,7 +927,7 @@ fn expand_respondent<'py>(
     let spec = spec_value_from_py(spec)?;
     let options = match options {
         Some(o) => spec_value_from_py(o)?,
-        None => serde_json::Value::Null,
+        None => Json::default(),
     };
     let to_py = |e: respondent::ExpandError| match e {
         respondent::ExpandError::Unresolved(missing) => {

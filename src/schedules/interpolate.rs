@@ -26,34 +26,38 @@ use crate::prelude::*;
 
 use crate::constants::TIME_TOL;
 use crate::errors::ContingencyError;
-use crate::helpers::checks::{check_event, check_time};
-use crate::schedule::Schedule;
+use crate::schedule::{Schedule, Wake};
 use crate::schedules::own_reinforcers::OwnReinforcers;
-use crate::schedules::tracked::Tracked;
-use crate::types::{MetaValue, Outcome, ResponseEvent};
+use crate::schedules::table::{
+    as_any, early, schedule_by_table, At, Inside, Labels, Missed, Next, Note, Rule, Table, Takes,
+};
+use crate::types::{MetaValue, Outcome};
 use crate::Result;
 
 /// Interpolate compound schedule.
 pub struct Interpolate {
-    base: Tracked,
-    probe: Tracked,
+    table: Table,
+}
+
+/// Places: the base schedule, the probe.
+struct Probed {
     interval: f64,
     probe_duration: f64,
     first_probe_at: f64,
     anchor: Option<f64>,
-    last_now: Option<f64>,
     /// Of the base and of the probe.
     own: OwnReinforcers,
 }
 
 impl core::fmt::Debug for Interpolate {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let rule: &Probed = self.table.rule();
         f.debug_struct("Interpolate")
-            .field("interval", &self.interval)
-            .field("probe_duration", &self.probe_duration)
-            .field("first_probe_at", &self.first_probe_at)
-            .field("anchor", &self.anchor)
-            .field("last_now", &self.last_now)
+            .field("interval", &rule.interval)
+            .field("probe_duration", &rule.probe_duration)
+            .field("first_probe_at", &rule.first_probe_at)
+            .field("anchor", &rule.anchor)
+            .field("last_now", &self.table.last_now())
             .finish()
     }
 }
@@ -95,35 +99,42 @@ impl Interpolate {
                 v
             }
         };
-        Ok(Self {
-            base: Tracked::new(base),
-            probe: Tracked::new(probe),
+        let rule = Probed {
             interval,
             probe_duration,
             first_probe_at: first,
             anchor: None,
-            last_now: None,
             own: OwnReinforcers::new(2),
+        };
+        Ok(Self {
+            table: Table::new(rule, vec![Some(base), Some(probe)]),
         })
     }
 
     /// Configured interval.
     pub fn interval(&self) -> f64 {
-        self.interval
+        self.table.rule::<Probed>().interval
     }
 
     /// Configured probe duration.
     pub fn probe_duration(&self) -> f64 {
-        self.probe_duration
+        self.table.rule::<Probed>().probe_duration
     }
 
     /// Configured first-probe offset.
     pub fn first_probe_at(&self) -> f64 {
-        self.first_probe_at
+        self.table.rule::<Probed>().first_probe_at
+    }
+}
+
+impl Probed {
+    /// The time since the first probe began.
+    fn since_first(&self, anchor: f64, now: f64) -> f64 {
+        now - anchor - self.first_probe_at
     }
 
     fn in_probe_window(&self, anchor: f64, now: f64) -> bool {
-        let t = now - anchor - self.first_probe_at;
+        let t = self.since_first(anchor, now);
         if t < -TIME_TOL {
             return false;
         }
@@ -131,96 +142,118 @@ impl Interpolate {
         let frac = t - (t / self.interval).floor() * self.interval;
         frac < self.probe_duration - TIME_TOL
     }
+
+    /// When the component in force at `now` changes next.
+    fn next_change(&self, anchor: f64, now: f64) -> f64 {
+        let first = anchor + self.first_probe_at;
+        let t = self.since_first(anchor, now);
+        if t < -TIME_TOL {
+            return first;
+        }
+        let k = (t / self.interval).floor();
+        if self.in_probe_window(anchor, now) {
+            first + k * self.interval + self.probe_duration
+        } else {
+            first + (k + 1.0) * self.interval
+        }
+    }
 }
 
-impl Schedule for Interpolate {
-    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
-        let anchor = *self.anchor.get_or_insert(now);
-        self.last_now = Some(now);
+schedule_by_table!(Interpolate);
 
-        let in_probe = self.in_probe_window(anchor, now);
-        let inner = if in_probe {
-            self.probe.step(now, event)?
-        } else {
-            self.base.step(now, event)?
+impl Rule for Probed {
+    fn step(&mut self, _place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
+        let anchor = *self.anchor.get_or_insert(at.now);
+        let in_probe = self.in_probe_window(anchor, at.now);
+        let place = usize::from(in_probe);
+        let Some(inner) = said else {
+            return Ok(at.ask(place));
         };
         if inner.reinforced {
-            self.own.deliver(usize::from(in_probe), now);
+            self.own.deliver(place, at.now);
         }
-        let mut meta = inner.meta.clone();
-        meta.insert("in_probe".to_string(), MetaValue::Bool(in_probe));
-        Ok(Outcome {
-            reinforced: inner.reinforced,
-            reinforcer: inner.reinforcer,
-            meta,
-        })
+        Ok(Next::Say(
+            inner.with_meta("in_probe", MetaValue::Bool(in_probe)),
+        ))
     }
 
-    fn reset(&mut self) {
-        self.base.reset();
-        self.probe.reset();
-        self.anchor = None;
-        self.last_now = None;
-        self.own.clear();
-    }
-
-    fn restart(&mut self, now: f64, _reinforced: bool) {
-        self.base.restart(now);
-        self.probe.restart(now);
-        self.anchor = None;
-        self.last_now = None;
-        self.own.clear();
-    }
-
-    /// The component in force at `now` comes into force; the other only
-    /// hears of the reinforcer. The probe windows still count from the
-    /// first step.
-    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        self.own.hear(now, since_reinforcer);
-        let (base, probe) = (self.own.since(0, now), self.own.since(1, now));
-        if self.in_probe_window(self.anchor.unwrap_or(now), now) {
-            self.probe.activate(now, probe);
-            self.base.last_reinforcer(now, base);
-        } else {
-            self.base.activate(now, base);
-            self.probe.last_reinforcer(now, probe);
+    fn told(&mut self, note: Note, at: &mut At<'_>) {
+        match note {
+            Note::Reset | Note::Restart { .. } => {
+                self.anchor = None;
+                self.own.clear();
+                at.pass_on(note);
+            }
+            // The component in force at `now` comes into force; the other
+            // only hears of the reinforcer. The probe windows still count
+            // from the first step.
+            Note::Activate(now, since) => {
+                self.own.hear(now, since);
+                let active = usize::from(self.in_probe_window(self.anchor.unwrap_or(now), now));
+                let other = 1 - active;
+                at.say(active, Note::Activate(now, self.own.since(active, now)));
+                at.say(other, Note::LastReinforcer(now, self.own.since(other, now)));
+            }
+            Note::LastReinforcer(now, since) => {
+                self.own.hear(now, since);
+                for i in 0..2 {
+                    at.say(i, Note::LastReinforcer(now, self.own.since(i, now)));
+                }
+            }
+            Note::OtherReinforcer => {
+                self.own.clear();
+                at.pass_on(note);
+            }
+            Note::CancelSetUp(_) => {}
+            note => at.pass_on(note),
         }
     }
 
-    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
-        self.own.hear(now, since);
-        self.base.last_reinforcer(now, self.own.since(0, now));
-        self.probe.last_reinforcer(now, self.own.since(1, now));
+    fn wake(&self, now: f64, inside: &Inside<'_>) -> Wake {
+        let Some(anchor) = self.anchor else {
+            return Wake::EVERY;
+        };
+        let in_probe = self.in_probe_window(anchor, now);
+        if self.in_probe_window(anchor, now - 4.0 * TIME_TOL) != in_probe {
+            // The component has just changed. The clock can stand a rounding
+            // error earlier at the next step, where the other is in force.
+            return Wake::EVERY;
+        }
+        let wake = inside.wake(usize::from(in_probe));
+        Wake {
+            time: wake.time.min(early(self.next_change(anchor, now))),
+            ..wake
+        }
     }
 
-    fn leave(&mut self, now: f64) {
-        self.base.leave(now);
-        self.probe.leave(now);
+    fn takes(&self, inside: &Inside<'_>) -> Takes {
+        inside.takes(0).and(inside.takes(1))
     }
 
-    fn pass_over(&mut self, now: f64) -> Result<()> {
-        self.base.pass_over(now)?;
-        self.probe.pass_over(now)
+    fn missed(&mut self, place: usize, missed: Missed) -> Option<Missed> {
+        let anchor = self.anchor?;
+        (usize::from(self.in_probe_window(anchor, missed.last)) == place).then_some(missed)
     }
 
-    fn other_reinforcer(&mut self) {
-        self.own.clear();
-        self.base.other_reinforcer();
-        self.probe.other_reinforcer();
+    fn quiet(
+        &self,
+        now: f64,
+        _operandum: Option<&str>,
+        labels: &mut Labels,
+    ) -> Option<(usize, f64)> {
+        let in_probe = self.in_probe_window(self.anchor.unwrap_or(now), now);
+        labels.add("in_probe", || MetaValue::Bool(in_probe));
+        Some((usize::from(in_probe), now))
     }
 
-    fn start_over(&mut self) {
-        self.base.start_over();
-        self.probe.start_over();
-    }
+    as_any!();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::schedules::{EXT, FR};
+    use crate::types::ResponseEvent;
 
     fn ev(t: f64) -> ResponseEvent {
         ResponseEvent::new(t)

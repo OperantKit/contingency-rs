@@ -23,32 +23,37 @@ use crate::prelude::*;
 use alloc::collections::BTreeMap;
 
 use crate::errors::ContingencyError;
-use crate::helpers::checks::{check_event, check_time};
-use crate::schedule::Schedule;
-use crate::schedules::tracked::Tracked;
-use crate::types::{MetaValue, Outcome, ResponseEvent};
+use crate::schedule::{Schedule, Wake};
+use crate::schedules::table::{
+    as_any, schedule_by_table, At, Inside, Labels, Missed, Next, Note, Rule, Table, Takes,
+};
+use crate::types::{MetaValue, Outcome};
 use crate::Result;
 
 /// Response-cost wrapper.
 ///
 /// See module docs.
 pub struct ResponseCost {
-    inner: Tracked,
+    table: Table,
+}
+
+/// Places: the wrapped schedule.
+struct Cost {
     amount: f64,
     unit: String,
     initial_balance: Option<f64>,
     balance: Option<f64>,
-    last_now: Option<f64>,
 }
 
 impl core::fmt::Debug for ResponseCost {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
+        let rule: &Cost = self.table.rule();
         f.debug_struct("ResponseCost")
-            .field("amount", &self.amount)
-            .field("unit", &self.unit)
-            .field("initial_balance", &self.initial_balance)
-            .field("balance", &self.balance)
-            .field("last_now", &self.last_now)
+            .field("amount", &rule.amount)
+            .field("unit", &rule.unit)
+            .field("initial_balance", &rule.initial_balance)
+            .field("balance", &rule.balance)
+            .field("last_now", &self.table.last_now())
             .finish()
     }
 }
@@ -78,57 +83,85 @@ impl ResponseCost {
                 )));
             }
         }
-        Ok(Self {
-            inner: Tracked::new(inner),
+        let rule = Cost {
             amount,
             unit,
             initial_balance,
             balance: initial_balance,
-            last_now: None,
+        };
+        Ok(Self {
+            table: Table::new(rule, vec![Some(inner)]),
         })
     }
 
     /// The per-response cost amount.
     pub fn amount(&self) -> f64 {
-        self.amount
+        self.table.rule::<Cost>().amount
     }
 
     /// The resource unit label.
     pub fn unit(&self) -> &str {
-        &self.unit
+        &self.table.rule::<Cost>().unit
     }
 
     /// The current token balance (`None` = unlimited).
     pub fn balance(&self) -> Option<f64> {
-        self.balance
+        self.table.rule::<Cost>().balance
     }
 }
 
-impl Schedule for ResponseCost {
-    fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
-        self.last_now = Some(now);
+schedule_by_table!(ResponseCost);
 
-        if event.is_none() {
-            // Pure tick: propagate to inner.
-            return self.inner.step(now, None);
+impl Rule for Cost {
+    fn step(&mut self, _place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
+        if let Some(outcome) = said {
+            return Ok(Next::Say(outcome));
         }
-
-        // Event path: check balance before stepping inner.
-        if let Some(bal) = self.balance {
-            if bal < self.amount {
-                let mut out = Outcome::empty();
-                out.meta
-                    .insert("cost_insufficient".to_string(), MetaValue::Bool(true));
-                out.meta
-                    .insert("unit".to_string(), MetaValue::Str(self.unit.clone()));
-                return Ok(out);
+        // A step without a response costs nothing.
+        if let (Some(balance), Some(_)) = (self.balance, at.response) {
+            if balance < self.amount {
+                let out = Outcome::empty()
+                    .with_meta("cost_insufficient", MetaValue::Bool(true))
+                    .with_meta("unit", MetaValue::Str(self.unit.clone()));
+                return Ok(Next::Say(out));
             }
-            self.balance = Some(bal - self.amount);
+            self.balance = Some(balance - self.amount);
         }
+        Ok(at.ask(0))
+    }
 
-        self.inner.step(now, event)
+    fn told(&mut self, note: Note, at: &mut At<'_>) {
+        match note {
+            Note::Reset | Note::Restart { .. } => self.balance = self.initial_balance,
+            Note::CancelSetUp(_) => return,
+            _ => {}
+        }
+        at.pass_on(note);
+    }
+
+    fn wake(&self, _now: f64, inside: &Inside<'_>) -> Wake {
+        let wake = inside.wake(0);
+        match self.balance {
+            None => wake,
+            Some(_) => Wake { after: 1, ..wake },
+        }
+    }
+
+    fn takes(&self, inside: &Inside<'_>) -> Takes {
+        inside.takes(0)
+    }
+
+    fn missed(&mut self, _place: usize, missed: Missed) -> Option<Missed> {
+        Some(missed)
+    }
+
+    fn quiet(
+        &self,
+        now: f64,
+        _operandum: Option<&str>,
+        _labels: &mut Labels,
+    ) -> Option<(usize, f64)> {
+        Some((0, now))
     }
 
     fn state(&self) -> BTreeMap<String, MetaValue> {
@@ -139,47 +172,14 @@ impl Schedule for ResponseCost {
         state
     }
 
-    fn reset(&mut self) {
-        self.inner.reset();
-        self.balance = self.initial_balance;
-        self.last_now = None;
-    }
-
-    fn restart(&mut self, now: f64, _reinforced: bool) {
-        self.inner.restart(now);
-        self.balance = self.initial_balance;
-        self.last_now = None;
-    }
-
-    fn activate(&mut self, now: f64, since_reinforcer: Option<f64>) {
-        self.inner.activate(now, since_reinforcer);
-    }
-
-    fn last_reinforcer(&mut self, now: f64, since: Option<f64>) {
-        self.inner.last_reinforcer(now, since);
-    }
-
-    fn leave(&mut self, now: f64) {
-        self.inner.leave(now);
-    }
-
-    fn pass_over(&mut self, now: f64) -> Result<()> {
-        self.inner.pass_over(now)
-    }
-
-    fn other_reinforcer(&mut self) {
-        self.inner.other_reinforcer();
-    }
-
-    fn start_over(&mut self) {
-        self.inner.start_over();
-    }
+    as_any!();
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
     use crate::schedules::FR;
+    use crate::types::ResponseEvent;
 
     fn respond<S: Schedule>(s: &mut S, now: f64) -> Outcome {
         let ev = ResponseEvent::new(now);
