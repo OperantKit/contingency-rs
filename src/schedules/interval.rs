@@ -85,10 +85,10 @@ use crate::prelude::*;
 
 use crate::constants::TIME_TOL;
 use crate::errors::ContingencyError;
-use crate::helpers::checks::{check_event, check_time};
+use crate::helpers::checks::check_step;
 use crate::helpers::fleshler_hoffman::{check_intervals, generate_intervals};
 use crate::helpers::py_random::PyRandom;
-use crate::schedule::{probe_on_clone, ArmableSchedule, Schedule, Wake};
+use crate::schedule::{ArmableSchedule, Schedule, Wake};
 use crate::schedules::time_based::{check_passed, Timing};
 use crate::types::{Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
@@ -286,12 +286,16 @@ impl FI {
         let k = ((now + TIME_TOL - self.origin) / self.interval).floor() + 1.0;
         self.origin + k * self.interval
     }
+
+    /// Whether a response at `now` is reinforced.
+    fn is_due(&self, now: f64) -> bool {
+        now + TIME_TOL >= self.arm_time && !self.presentation.in_progress(now)
+    }
 }
 
 impl Schedule for FI {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
+        check_step(now, self.last_now, event)?;
         self.last_now = Some(now);
         self.clock_mark = now;
 
@@ -299,7 +303,7 @@ impl Schedule for FI {
             return Ok(Outcome::empty());
         }
 
-        if now + TIME_TOL >= self.arm_time && !self.presentation.in_progress(now) {
+        if self.is_due(now) {
             let reinforcer = Reinforcer::at(now);
             let end = self.presentation.begin(now);
             self.arm_time = if self.presentation.by_the_clock() {
@@ -327,7 +331,7 @@ impl Schedule for FI {
     }
 
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {
-        probe_on_clone(self, now, event)
+        Some(check_step(now, self.last_now, Some(event)).map(|()| self.is_due(now)))
     }
 
     fn reset(&mut self) {
@@ -546,12 +550,16 @@ impl VI {
         self.cursor += 1;
         value
     }
+
+    /// Whether a response at `now` is reinforced.
+    fn is_due(&self, now: f64) -> bool {
+        now + TIME_TOL >= self.arm_time && !self.presentation.in_progress(now)
+    }
 }
 
 impl Schedule for VI {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
+        check_step(now, self.last_now, event)?;
         if self.presentation.by_the_clock() {
             check_passed(now - self.arm_time, self.mean_interval)?;
         }
@@ -562,7 +570,7 @@ impl Schedule for VI {
             return Ok(Outcome::empty());
         }
 
-        if now + TIME_TOL >= self.arm_time && !self.presentation.in_progress(now) {
+        if self.is_due(now) {
             let reinforcer = Reinforcer::at(now);
             let end = self.presentation.begin(now);
             if self.presentation.by_the_clock() {
@@ -593,7 +601,15 @@ impl Schedule for VI {
     }
 
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {
-        probe_on_clone(self, now, event)
+        let on_time = |()| match self.presentation.by_the_clock() {
+            true => check_passed(now - self.arm_time, self.mean_interval).map(|_| ()),
+            false => Ok(()),
+        };
+        Some(
+            check_step(now, self.last_now, Some(event))
+                .and_then(on_time)
+                .map(|()| self.is_due(now)),
+        )
     }
 
     fn reset(&mut self) {
@@ -738,19 +754,23 @@ impl RI {
             last_now: None,
         })
     }
+
+    /// Whether a response at `now` is reinforced.
+    fn is_due(&self, now: f64) -> bool {
+        now + TIME_TOL >= self.arm_time
+    }
 }
 
 impl Schedule for RI {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
+        check_step(now, self.last_now, event)?;
         self.last_now = Some(now);
 
         if event.is_none() {
             return Ok(Outcome::empty());
         }
 
-        if now + TIME_TOL >= self.arm_time {
+        if self.is_due(now) {
             let reinforcer = Reinforcer::at(now);
             self.withdraw_and_rearm(now);
             return Ok(Outcome::reinforced(reinforcer));
@@ -768,7 +788,7 @@ impl Schedule for RI {
     }
 
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {
-        probe_on_clone(self, now, event)
+        Some(check_step(now, self.last_now, Some(event)).map(|()| self.is_due(now)))
     }
 
     fn reset(&mut self) {
@@ -873,8 +893,7 @@ impl<S: ArmableSchedule> LimitedHold<S> {
 
 impl<S: ArmableSchedule> Schedule for LimitedHold<S> {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
+        check_step(now, self.last_now, event)?;
         self.last_now = Some(now);
 
         // The inner schedule sees the time of every step as a tick, so that

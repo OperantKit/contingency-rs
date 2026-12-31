@@ -39,6 +39,13 @@ pub fn check_event(now: f64, event: Option<&ResponseEvent>) -> Result<()> {
     Ok(())
 }
 
+/// Both checks of a step.
+#[inline]
+pub fn check_step(now: f64, last_now: Option<f64>, event: Option<&ResponseEvent>) -> Result<()> {
+    check_time(now, last_now)?;
+    check_event(now, event)
+}
+
 #[cfg(test)]
 mod tests {
     use super::*;

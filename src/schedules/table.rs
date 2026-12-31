@@ -1156,6 +1156,8 @@ impl Table {
                     if self.sleeps(child, now, response) {
                         said = Some(self.quiet(child, now, response));
                         self.leave_out(child, now, response.is_some());
+                    } else if let Kind::Simple(_) = self.rows[child as usize].kind {
+                        said = Some(self.step_simple(child, now, response)?);
                     } else {
                         self.enter(child, now, response);
                     }
@@ -1163,6 +1165,31 @@ impl Table {
             }
         }
         Ok(said.expect("the last rule has answered"))
+    }
+
+    /// A step of a schedule with nothing inside, without a frame.
+    fn step_simple(&mut self, id: u32, now: f64, response: Option<Response>) -> Result<Outcome> {
+        self.settle(id);
+        let row = &mut self.rows[id as usize];
+        row.missed.last = now;
+        row.left = None;
+        // In case of an error.
+        row.wake = Wake::EVERY;
+        let Kind::Simple(schedule) = &mut row.kind else {
+            unreachable!("the caller has asked")
+        };
+        let event = match response {
+            None => None,
+            Some(Response::Given) => Some(&mut self.given),
+            Some(Response::Unit) => Some(&mut self.unit),
+        };
+        let event = event.map(|event| {
+            event.time = now;
+            &*event
+        });
+        let out = schedule.step(now, event)?;
+        self.look(id);
+        Ok(out)
     }
 
     fn enter(&mut self, id: u32, now: f64, response: Option<Response>) {
@@ -1197,18 +1224,7 @@ impl Table {
         said: Option<Outcome>,
     ) -> Result<Next> {
         let rule = match &mut self.rows[id as usize].kind {
-            Kind::Simple(schedule) => {
-                let event = match response {
-                    None => None,
-                    Some(Response::Given) => Some(&mut self.given),
-                    Some(Response::Unit) => Some(&mut self.unit),
-                };
-                let event = event.map(|event| {
-                    event.time = now;
-                    &*event
-                });
-                return schedule.step(now, event).map(Next::Say);
-            }
+            Kind::Simple(_) => return self.step_simple(id, now, response).map(Next::Say),
             Kind::Compound(rule) => rule.take(),
         };
         let mut rule = rule.expect("a rule is entered once at a time");
@@ -1359,11 +1375,33 @@ impl At<'_> {
         let (child, now) = (self.child(place), self.now);
         self.table.settle(child);
         self.table.look(child);
-        let event = self.event()?.clone();
+        self.event()?;
+        let event = match self.response? {
+            Response::Given => &self.table.given,
+            Response::Unit => &self.table.unit,
+        };
         match &self.table.rows[child as usize].kind {
-            Kind::Simple(schedule) => schedule.probe_response(now, &event),
+            Kind::Simple(schedule) => schedule.probe_response(now, event),
             Kind::Compound(_) => None,
         }
+    }
+
+    /// The number of the operandum of the response, if it is counted.
+    pub(crate) fn operandum(&self) -> Option<Counted> {
+        let number = self.table.number;
+        (self.response == Some(Response::Given) && number.0 < COUNTED).then_some(number)
+    }
+
+    /// Step the schedule in `place` without a response here and now if
+    /// nothing can happen at that step.
+    pub(crate) fn pass_asleep(&mut self, place: usize) -> bool {
+        let (child, now) = (self.child(place), self.now);
+        let asleep = self.table.sleeps(child, now, None);
+        if asleep {
+            self.table.leave_out(child, now, false);
+            self.row().unused[place] = false;
+        }
+        asleep
     }
 
     /// Whether time alone does nothing to the schedule in `place` at the

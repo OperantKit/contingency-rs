@@ -269,18 +269,6 @@ pub trait Schedule: Send {
     }
 }
 
-/// Try `event` on a clone of `schedule` and report whether it would
-/// reinforce. Shared body of [`Schedule::probe_response`] for the
-/// hold-capable schedules.
-pub(crate) fn probe_on_clone<S: Schedule + Clone>(
-    schedule: &S,
-    now: f64,
-    event: &ResponseEvent,
-) -> Option<Result<bool>> {
-    let mut probe = schedule.clone();
-    Some(probe.step(now, Some(event)).map(|out| out.reinforced))
-}
-
 /// Interval-family schedules wrappable by `LimitedHold` expose two
 /// protected hooks. Kept as a separate trait (not part of `Schedule`)
 /// so `LimitedHold` can wrap any implementation without leaking the

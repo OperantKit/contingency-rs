@@ -180,11 +180,12 @@ struct Choice {
     /// For each punisher of `punish`: the component whose responses it takes.
     punish: Vec<usize>,
     punish_changeover: Changeovers,
-    last_operandum: Option<String>,
+    /// The component whose operandum the responses are on.
+    last: Option<usize>,
     switch_time: Option<f64>,
     active_cod: f64,
-    /// Operandum of the FRCO run in progress.
-    new_operandum: Option<String>,
+    /// The component of the FRCO run in progress.
+    new: Option<usize>,
     consecutive_new_count: u32,
     /// Reinforcers held by the compound (components without a
     /// [`Schedule::probe_response`]), per component, oldest first.
@@ -210,6 +211,8 @@ enum Changeovers {
 /// The step in progress.
 #[derive(Default)]
 struct Turn {
+    /// The place of the schedule that answers next.
+    asked: usize,
     /// The component whose operandum the response is on.
     hit: Option<usize>,
     /// The COD holds back the reinforcers of this response.
@@ -218,8 +221,8 @@ struct Turn {
     held: bool,
     /// What the component at `hit` said.
     outcome: Outcome,
-    /// The operandum switched from, when the response confirms a changeover.
-    changeover_from: Option<String>,
+    /// The component switched from, when the response confirms a changeover.
+    changeover_from: Option<usize>,
     punishers: Vec<Reinforcer>,
     changeover_punished: bool,
 }
@@ -247,10 +250,10 @@ impl core::fmt::Debug for Concurrent {
             )
             .field("punish", &punish)
             .field("punish_changeover", &changeovers)
-            .field("last_operandum", &rule.last_operandum)
+            .field("last_operandum", &rule.last.and_then(key))
             .field("switch_time", &rule.switch_time)
             .field("active_cod", &rule.active_cod)
-            .field("new_operandum", &rule.new_operandum)
+            .field("new_operandum", &rule.new.and_then(key))
             .field("consecutive_new_count", &rule.consecutive_new_count)
             .field("last_now", &self.table.last_now())
             .field("pending", &rule.pending)
@@ -380,10 +383,10 @@ impl Concurrent {
             cod_directional,
             punish: takes,
             punish_changeover: Changeovers::None,
-            last_operandum: None,
+            last: None,
             switch_time: None,
             active_cod: cod,
-            new_operandum: None,
+            new: None,
             consecutive_new_count: 0,
             pending: vec![VecDeque::new(); n],
             deferred: VecDeque::new(),
@@ -500,7 +503,7 @@ impl Choice {
     /// Whether the response of this step goes to the changeover punisher
     /// at `index`.
     fn takes_changeover(&self, index: usize) -> bool {
-        let (Some(from), Some(hit)) = (&self.turn.changeover_from, self.turn.hit) else {
+        let (Some(from), Some(hit)) = (self.turn.changeover_from, self.turn.hit) else {
             return false;
         };
         match &self.punish_changeover {
@@ -508,7 +511,7 @@ impl Choice {
             Changeovers::All => true,
             Changeovers::Directional(directions) => {
                 let (from_op, to_op) = &directions[index];
-                from_op == from && self.keys.get_index_of(to_op) == Some(hit)
+                self.is_on(from, from_op) && self.is_on(hit, to_op)
             }
         }
     }
@@ -539,15 +542,17 @@ impl Choice {
         }
     }
 
-    /// Resolve the COD to arm for a switch `from_op -> to_op`. Uses
-    /// the directional override when present; otherwise the base.
-    fn resolve_cod(&self, from_op: &str, to_op: &str) -> f64 {
-        if let Some(map) = self.cod_directional.as_ref() {
-            if let Some(v) = map.get(&(from_op.to_string(), to_op.to_string())) {
-                return *v;
-            }
-        }
-        self.cod
+    fn is_on(&self, component: usize, operandum: &str) -> bool {
+        let key = self.keys.get_index(component);
+        key.is_some_and(|(key, _)| key == operandum)
+    }
+
+    /// The COD of a changeover between two components: that of the direction
+    /// if it has one of its own, otherwise the base.
+    fn resolve_cod(&self, from: usize, to: usize) -> f64 {
+        let mut directions = self.cod_directional.iter().flatten();
+        let own = directions.find(|((a, b), _)| self.is_on(from, a) && self.is_on(to, b));
+        own.map_or(self.cod, |(_, &cod)| cod)
     }
 
     /// The component on `operandum`. A response on an operandum that has none
@@ -564,97 +569,74 @@ impl Choice {
         )))
     }
 
-    /// Update changeover bookkeeping for a response at `operandum`.
-    /// Returns the operandum switched from when this response confirms
+    /// Update changeover bookkeeping for a response on `component`.
+    /// Returns the component switched from when this response confirms
     /// a changeover.
-    fn register_event(&mut self, operandum: &str, now: f64) -> Option<String> {
-        match self.last_operandum.as_deref() {
+    fn register(&mut self, component: usize, now: f64) -> Option<usize> {
+        let from = match self.last {
+            // The first response ever is not a changeover.
             None => {
-                // First response ever: not a changeover.
-                self.last_operandum = Some(operandum.to_string());
+                self.last = Some(component);
                 self.consecutive_new_count = 0;
-                None
+                return None;
             }
-            Some(last) if last == operandum => {
-                // Stayed on the same operandum: reset streak.
-                self.new_operandum = None;
+            Some(last) if last == component => {
+                self.new = None;
                 self.consecutive_new_count = 0;
-                None
+                return None;
             }
-            Some(_) => {
-                // Differs from previously confirmed operandum.
-                if self.frco == 0 {
-                    // Immediate changeover.
-                    let from_op = self.last_operandum.clone().unwrap();
-                    self.switch_time = Some(now);
-                    self.active_cod = self.resolve_cod(&from_op, operandum);
-                    self.last_operandum = Some(operandum.to_string());
-                    self.consecutive_new_count = 0;
-                    Some(from_op)
-                } else {
-                    // Build the streak; only confirm on the frco-th
-                    // response in a row on this operandum.
-                    if self.new_operandum.as_deref() != Some(operandum) {
-                        self.new_operandum = Some(operandum.to_string());
-                        self.consecutive_new_count = 0;
-                    }
-                    self.consecutive_new_count += 1;
-                    if self.consecutive_new_count >= self.frco {
-                        let from_op = self.last_operandum.clone().unwrap();
-                        self.switch_time = Some(now);
-                        self.active_cod = self.resolve_cod(&from_op, operandum);
-                        self.last_operandum = Some(operandum.to_string());
-                        self.new_operandum = None;
-                        self.consecutive_new_count = 0;
-                        Some(from_op)
-                    } else {
-                        None
-                    }
-                }
+            Some(last) => last,
+        };
+        if self.frco > 0 {
+            // Only the frco-th response in a row on this operandum confirms.
+            if self.new != Some(component) {
+                self.new = Some(component);
+                self.consecutive_new_count = 0;
             }
+            self.consecutive_new_count += 1;
+            if self.consecutive_new_count < self.frco {
+                return None;
+            }
+            self.new = None;
         }
+        self.switch_time = Some(now);
+        self.active_cod = self.resolve_cod(from, component);
+        self.last = Some(component);
+        self.consecutive_new_count = 0;
+        Some(from)
     }
 
-    /// Whether a response on `operandum` leaves the changeover bookkeeping as
+    /// Whether a response on `component` leaves the changeover bookkeeping as
     /// it is, or nothing depends on that.
-    fn stays(&self, operandum: &str) -> bool {
+    fn stays(&self, component: usize) -> bool {
         let counts = self.cod > 0.0
             || self.frco > 0
             || self.cod_directional.is_some()
             || !matches!(self.punish_changeover, Changeovers::None);
         !counts
-            || (self.last_operandum.as_deref() == Some(operandum)
-                && self.new_operandum.is_none()
+            || (self.last == Some(component)
+                && self.new.is_none()
                 && self.consecutive_new_count == 0)
     }
 
     /// Forget the changeover bookkeeping and the undelivered reinforcers.
     fn clear_changeover(&mut self) {
-        self.last_operandum = None;
+        self.last = None;
         self.switch_time = None;
         self.active_cod = self.cod;
-        self.new_operandum = None;
+        self.new = None;
         self.consecutive_new_count = 0;
         self.pending.iter_mut().for_each(VecDeque::clear);
         self.deferred.clear();
         self.own.clear();
     }
 
-    /// Is reinforcement on `operandum` currently COD-gated?
-    fn cod_active(&self, operandum: &str, now: f64) -> bool {
-        if self.active_cod <= 0.0 {
-            return false;
-        }
-        let Some(switch_time) = self.switch_time else {
-            return false;
-        };
-        let Some(ref last) = self.last_operandum else {
-            return false;
-        };
-        if last != operandum {
-            return false;
-        }
-        (now - switch_time) < self.active_cod - TIME_TOL
+    /// Is reinforcement on `component` currently COD-gated?
+    fn cod_active(&self, component: usize, now: f64) -> bool {
+        let since = self.switch_time.map(|switched| now - switched);
+        self.active_cod > 0.0
+            && self.last == Some(component)
+            && since.is_some_and(|since| since < self.active_cod - TIME_TOL)
     }
 }
 
@@ -663,14 +645,20 @@ impl Choice {
     fn begin(&mut self, at: &mut At<'_>) -> Result<()> {
         self.turn = Turn::default();
         let now = at.now;
-        if let Some(event) = at.event() {
-            let operandum = event.operandum.as_str();
-            self.turn.hit = Some(self.component_on(operandum)?);
+        if at.response.is_some() {
+            let known = at
+                .operandum()
+                .and_then(|number| self.keys.values().position(|&key| key == number));
+            let hit = match (known, at.event()) {
+                (None, Some(event)) => self.component_on(&event.operandum)?,
+                (known, _) => known.unwrap_or_default(),
+            };
+            self.turn.hit = Some(hit);
             // Update changeover bookkeeping. This happens before gating so
             // that the response which completes a changeover is itself
             // covered by the COD window it opens (Catania, 1963).
-            self.turn.changeover_from = self.register_event(operandum, now);
-            self.turn.gated = self.cod_active(operandum, now);
+            self.turn.changeover_from = self.register(hit, now);
+            self.turn.gated = self.cod_active(hit, now);
         }
         // What earlier steps left over is delivered at `now` at the earliest.
         for r in self
@@ -814,16 +802,25 @@ impl Choice {
 }
 
 impl Rule for Choice {
-    fn step(&mut self, place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
-        match said {
-            None => self.begin(at)?,
-            Some(out) => self.take(place - 1, out),
-        }
+    fn step(&mut self, _: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
+        let first = match said {
+            None => {
+                self.begin(at)?;
+                0
+            }
+            Some(out) => {
+                self.take(self.turn.asked, out);
+                self.turn.asked + 1
+            }
+        };
         let now = at.now;
-        if place < at.len() {
+        for place in first..at.len() {
             let response = at.response;
             let responds = self.responds(place, at)?;
-            return Ok(Next::Ask(place, now, response.filter(|_| responds)));
+            if responds || !at.pass_asleep(place) {
+                self.turn.asked = place;
+                return Ok(Next::Ask(place, now, response.filter(|_| responds)));
+            }
         }
         let outcome = self.settle(now);
         let punisher_alone = outcome.meta.get("base_fired") == Some(&MetaValue::Bool(false));
@@ -898,11 +895,11 @@ impl Rule for Choice {
     fn takes(&self, inside: &Inside<'_>) -> Takes {
         let n = self.keys.len();
         let mut takes = Takes::NONE;
-        for (i, (key, &number)) in self.keys.iter().enumerate() {
+        for (i, &number) in self.keys.values().enumerate() {
             let punishers = self.punish.iter().enumerate().filter(|(_, &c)| c == i);
             let mut all = core::iter::once(i).chain(punishers.map(|(j, _)| n + j));
             let quiet = |place| inside.takes(place).has(number) && inside.wake(place).after > 1;
-            if self.stays(key) && self.pending[i].is_empty() && all.all(quiet) {
+            if self.stays(i) && self.pending[i].is_empty() && all.all(quiet) {
                 takes = takes.with(number);
             }
         }

@@ -33,6 +33,19 @@ pub struct PyRandom {
     index: usize,
 }
 
+fn temper(mut y: u32) -> u32 {
+    y ^= y >> 11;
+    y ^= (y << 7) & 0x9d2c_5680;
+    y ^= (y << 15) & 0xefc6_0000;
+    y ^= y >> 18;
+    y
+}
+
+fn res53(a: u32, b: u32) -> f64 {
+    let (a, b) = (a >> 5, b >> 6);
+    (a as f64 * 67_108_864.0 + b as f64) * (1.0 / 9_007_199_254_740_992.0)
+}
+
 impl core::fmt::Debug for PyRandom {
     fn fmt(&self, f: &mut core::fmt::Formatter<'_>) -> core::fmt::Result {
         f.debug_struct("PyRandom")
@@ -167,21 +180,26 @@ impl PyRandom {
             mt[N - 1] = mt[M - 1] ^ (y >> 1) ^ MAG01[(y & 1) as usize];
             self.index = 0;
         }
-        let mut y = self.state[self.index];
+        let y = self.state[self.index];
         self.index += 1;
-        y ^= y >> 11;
-        y ^= (y << 7) & 0x9d2c_5680;
-        y ^= (y << 15) & 0xefc6_0000;
-        y ^= y >> 18;
-        y
+        temper(y)
     }
 
     /// `random()`: a float on `[0, 1)` with 53-bit resolution
     /// (`genrand_res53`).
     pub fn random(&mut self) -> f64 {
-        let a = self.genrand_u32() >> 5;
-        let b = self.genrand_u32() >> 6;
-        (a as f64 * 67_108_864.0 + b as f64) * (1.0 / 9_007_199_254_740_992.0)
+        let a = self.genrand_u32();
+        let b = self.genrand_u32();
+        res53(a, b)
+    }
+
+    /// What [`PyRandom::random`] returns next, without drawing it.
+    pub(crate) fn peek_random(&self) -> f64 {
+        match self.state.get(self.index..self.index + 2) {
+            Some(&[a, b]) => res53(temper(a), temper(b)),
+            // The state is renewed on the way.
+            _ => self.clone().random(),
+        }
     }
 
     /// `getrandbits(k)` for `k <= 64`. Words are drawn from the least

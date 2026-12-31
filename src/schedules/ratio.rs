@@ -34,9 +34,9 @@ use crate::prelude::*;
 use crate::helpers::py_random::PyRandom;
 
 use crate::errors::ContingencyError;
-use crate::helpers::checks::{check_event, check_time};
+use crate::helpers::checks::check_step;
 use crate::helpers::fleshler_hoffman::{check_ratios, generate_ratios};
-use crate::schedule::{probe_on_clone, Schedule, Wake};
+use crate::schedule::{Schedule, Wake};
 use crate::types::{Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
 
@@ -83,21 +83,25 @@ impl FR {
     pub fn n(&self) -> u64 {
         self.n
     }
+
+    /// Whether the next response completes the ratio.
+    fn is_last(&self) -> bool {
+        self.count + 1 >= self.n
+    }
 }
 
 impl Schedule for FR {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
+        check_step(now, self.last_now, event)?;
         self.last_now = Some(now);
         if event.is_none() {
             return Ok(Outcome::empty());
         }
-        self.count += 1;
-        if self.count >= self.n {
+        if self.is_last() {
             self.count = 0;
             return Ok(Outcome::reinforced(Reinforcer::at(now)));
         }
+        self.count += 1;
         Ok(Outcome::empty())
     }
 
@@ -114,7 +118,7 @@ impl Schedule for FR {
     }
 
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {
-        probe_on_clone(self, now, event)
+        Some(check_step(now, self.last_now, Some(event)).map(|()| self.is_last()))
     }
 
     fn reset(&mut self) {
@@ -234,6 +238,11 @@ impl VR {
         self.n_intervals
     }
 
+    /// Whether the next response completes the ratio.
+    fn is_last(&self) -> bool {
+        self.count + 1 >= self.requirement
+    }
+
     fn next_sub_seed(&mut self) -> u64 {
         // Same draw as the Python `rng.randrange(0, 2**31 - 1)`.
         self.rng.randrange(0, 2_147_483_647)
@@ -260,18 +269,17 @@ impl VR {
 
 impl Schedule for VR {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
+        check_step(now, self.last_now, event)?;
         self.last_now = Some(now);
         if event.is_none() {
             return Ok(Outcome::empty());
         }
-        self.count += 1;
-        if self.count >= self.requirement {
+        if self.is_last() {
             self.count = 0;
             self.advance_requirement();
             return Ok(Outcome::reinforced(Reinforcer::at(now)));
         }
+        self.count += 1;
         Ok(Outcome::empty())
     }
 
@@ -288,7 +296,7 @@ impl Schedule for VR {
     }
 
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {
-        probe_on_clone(self, now, event)
+        Some(check_step(now, self.last_now, Some(event)).map(|()| self.is_last()))
     }
 
     fn reset(&mut self) {
@@ -373,8 +381,7 @@ impl RR {
 
 impl Schedule for RR {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        check_time(now, self.last_now)?;
-        check_event(now, event)?;
+        check_step(now, self.last_now, event)?;
         self.last_now = Some(now);
         if event.is_none() {
             return Ok(Outcome::empty());
@@ -399,7 +406,7 @@ impl Schedule for RR {
     }
 
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {
-        probe_on_clone(self, now, event)
+        Some(check_step(now, self.last_now, Some(event)).map(|()| self.rng.peek_random() < self.p))
     }
 
     fn reset(&mut self) {
