@@ -69,6 +69,9 @@ fn validate_magnitude(value: f64) -> Result<f64> {
 /// scheduled using S-S (or R-S if a response is coincident with the
 /// shock tick).
 ///
+/// Inside a compound, a reinforcer of the compound starts the S-S interval
+/// again, or the R-S interval if there was a response on that step.
+///
 /// # References
 ///
 /// Sidman, M. (1953). Avoidance conditioning with brief shock and no
@@ -81,6 +84,8 @@ pub struct Sidman {
     magnitude: f64,
     next_shock_time: f64,
     last_now: Option<f64>,
+    /// The time of the last step if it had a response.
+    responded: Option<f64>,
 }
 
 impl Sidman {
@@ -99,6 +104,7 @@ impl Sidman {
             magnitude: mag,
             next_shock_time: ssi,
             last_now: None,
+            responded: None,
         })
     }
 
@@ -128,6 +134,7 @@ impl Schedule for Sidman {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
         self.last_now = Some(now);
+        self.responded = event.map(|_| now);
 
         if event.is_some() {
             self.next_shock_time = now + self.rsi;
@@ -162,6 +169,7 @@ impl Schedule for Sidman {
 
     fn missed(&mut self, last: f64, _responses: u64) {
         self.last_now = Some(last);
+        self.responded = None;
     }
 
     fn state(&self) -> BTreeMap<String, MetaValue> {
@@ -175,6 +183,18 @@ impl Schedule for Sidman {
 
     fn reset(&mut self) {
         self.next_shock_time = self.ssi;
+        self.last_now = None;
+        self.responded = None;
+    }
+
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        // A response postpones the shock also when it is reinforced.
+        let interval = if self.responded == Some(now) {
+            self.rsi
+        } else {
+            self.ssi
+        };
+        self.next_shock_time = now + interval;
         self.last_now = None;
     }
 }
@@ -193,6 +213,9 @@ enum AvPhase {
 ///
 /// Phase machine: `iti -> warning -> (avoid | shock) -> iti`. Begins in
 /// the `iti` phase; the first warning begins at `now == iti`.
+///
+/// Inside a compound, a reinforcer of the compound ends the trial, and the
+/// inter-trial interval runs from it.
 ///
 /// # References
 ///
@@ -318,6 +341,12 @@ impl Schedule for DiscriminatedAvoidance {
         self.phase_end = self.iti;
         self.last_now = None;
     }
+
+    fn restart(&mut self, now: f64, _reinforced: bool) {
+        self.phase = AvPhase::Iti;
+        self.phase_end = now + self.iti;
+        self.last_now = None;
+    }
 }
 
 // ---------------------------------------------------------------------------
@@ -338,6 +367,10 @@ enum EscPhase {
 /// terminates shock (`"shock_termination"`); timeout ends with
 /// `"trial_end"`.
 ///
+/// Inside a compound, the trial goes on after the shock of a tick. A
+/// reinforcer of another component ends the trial, and the inter-trial
+/// interval runs from it.
+///
 /// # References
 ///
 /// Keller, F. S. (1941). Light-aversion in the white rat. *Psychological
@@ -351,6 +384,8 @@ pub struct Escape {
     phase_end: f64,
     shock_onset_emitted: bool,
     last_now: Option<f64>,
+    /// The time of the last step or restart.
+    as_of: Option<f64>,
 }
 
 impl Escape {
@@ -367,7 +402,15 @@ impl Escape {
             phase_end: td,
             shock_onset_emitted: false,
             last_now: None,
+            as_of: None,
         })
+    }
+
+    /// Begin a trial at `now`.
+    fn begin_trial(&mut self, now: f64) {
+        self.phase = EscPhase::Shock;
+        self.phase_end = now + self.trial_duration;
+        self.shock_onset_emitted = false;
     }
 
     /// Maximum shock duration per trial.
@@ -399,12 +442,11 @@ impl Schedule for Escape {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
         self.last_now = Some(now);
+        self.as_of = Some(now);
 
         if matches!(self.phase, EscPhase::Iti) {
             if now + TIME_TOL >= self.phase_end {
-                self.phase = EscPhase::Shock;
-                self.phase_end = now + self.trial_duration;
-                self.shock_onset_emitted = false;
+                self.begin_trial(now);
                 // fall through to shock handling
             } else {
                 let mut out = Outcome::empty();
@@ -468,10 +510,26 @@ impl Schedule for Escape {
     }
 
     fn reset(&mut self) {
-        self.phase = EscPhase::Shock;
-        self.phase_end = self.trial_duration;
-        self.shock_onset_emitted = false;
+        self.begin_trial(0.0);
         self.last_now = None;
+        self.as_of = None;
+    }
+
+    fn restart(&mut self, now: f64, reinforced: bool) {
+        match self.as_of {
+            // Its own shock, or told twice: the trial goes on.
+            Some(then) if then == now && reinforced => {}
+            Some(then) if then <= now => {
+                self.phase = EscPhase::Iti;
+                self.phase_end = now + self.iti;
+                self.shock_onset_emitted = false;
+            }
+            // Not stepped yet, or an enclosing compound began anew and set
+            // the clock back.
+            _ => self.begin_trial(now),
+        }
+        self.last_now = None;
+        self.as_of = Some(now);
     }
 }
 

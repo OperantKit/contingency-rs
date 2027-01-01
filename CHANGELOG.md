@@ -63,6 +63,7 @@
 
 ### Fixed
 
+- `Sidman`, `DiscriminatedAvoidance` and `Escape` inside a compound that starts its components again after a reinforcer (`Alternative`, `Conjunctive`, the unit of `SecondOrder`) time the next shock or trial from the reinforcer. They went back to the times they had at 0, so `Alternative(Sidman(20, 20), FT(1000))` delivered a shock at every step from 20 s on, instead of at 20, 40, 60 s, and `DiscriminatedAvoidance` left out the inter-trial interval. The shocks of `Escape` do not end its trial; a reinforcer of another component does. With a component that never reinforces, each now gives the same shocks as alone (`tests/aversive_in_compounds.rs`).
 - `Conjunctive` tries again at the next step when a component whose requirement is met could not pass over the time so far (`Schedule::pass_over`). Only the first of these steps was an error.
 - `VI`, `VT` and `RT` timed by the clock inside a compound report at every step that more than 100,000 intervals are over, as they do alone, and not only after the reinforcer in progress has ended.
 - `Multiple` and `Mixed` with a `reinforcer_duration` can be the unit of a second-order schedule, a link that is not the last, or a component of another `Multiple` or `Mixed` with one: a reinforcer is left out once, and a completion without a reinforcer leaves out nothing. Such nestings, which the documentation excluded, stopped the clocks too long.

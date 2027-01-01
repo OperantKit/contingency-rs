@@ -69,6 +69,13 @@ reinforcer:
 - Progressive ratio: its own reinforcer raises the requirement; after a
   reinforcer of the other component the requirement stays. Either way the
   count starts again from the reinforcer.
+- Sidman: the next shock comes the shock-shock interval after the
+  reinforcer, or the response-shock interval after it if there was a
+  response on that step. A reinforced response postpones the shock too.
+- DiscriminatedAvoidance: the trial ends, and the inter-trial interval runs
+  from the reinforcer.
+- Escape: its own shocks do not change the trial. A reinforcer of the other
+  component ends the trial, and the inter-trial interval runs from it.
 - Compounds (the list is in [protocol](../protocol.md)): they return to
   their post-construction state, with the same done to the schedules
   inside them. `Multiple`, `Mixed`, `Chained` and `Tandem` go

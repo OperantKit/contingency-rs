@@ -117,6 +117,9 @@ in the same way, and RR goes on with its draws; VT and RT time the interval
 from the next step. DeltaP goes on with its draws and times its next cycle
 from `now`. A progressive ratio keeps its requirement, which only
 its own reinforcers raise, and counts it from `now`.
+Sidman times the next shock from `now`, and DiscriminatedAvoidance the
+inter-trial interval. Escape goes on with its trial if `reinforced`;
+otherwise it times the inter-trial interval from `now`.
 `Alternative`, `Conjunctive`, `Concurrent`, `Multiple`, `Mixed`,
 `Chained`, `Tandem`, `SecondOrder`, `Overlay`, `Interpolate`, `Timeout`
 and `ResponseCost` return to their post-construction state and pass the

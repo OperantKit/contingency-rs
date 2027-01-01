@@ -131,7 +131,10 @@ pub trait Schedule: Send {
     /// interval from the next step. DeltaP goes on with its draws and
     /// times its next cycle from `now`. A progressive ratio keeps its
     /// requirement, which only its own reinforcers raise, and counts it
-    /// from the reinforcer. The compounds (Alternative, Conjunctive,
+    /// from the reinforcer. Sidman times the next shock and
+    /// DiscriminatedAvoidance the inter-trial interval from `now`; Escape
+    /// goes on with its trial if `reinforced` and otherwise times the
+    /// inter-trial interval from `now`. The compounds (Alternative, Conjunctive,
     /// Concurrent, Multiple, Mixed, Chained, Tandem, SecondOrder,
     /// Overlay, Interpolate, Timeout, ResponseCost) return to their
     /// post-construction state and pass the call on to their components.
