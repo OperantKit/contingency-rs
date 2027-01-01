@@ -11,6 +11,14 @@
 //! `Lag 0` reinforces every unit. Responses inside a unit are never
 //! reinforced; ticks without a response do nothing.
 //!
+//! Sessions: [`Schedule::reset`] forgets every unit, so each session is
+//! compared only within itself (the first phases of Page & Neuringer,
+//! 1985). [`Schedule::new_session`] keeps the last `n` completed units
+//! and drops the responses of a unit left open, so the comparison set is
+//! continuous over sessions: under Lag 50 the 10th trial of a session
+//! must differ from its 9 previous trials and the last 41 completed
+//! trials of the previous session (Page & Neuringer, 1985, pp. 432, 442).
+//!
 //! On a single operandum every unit is the same, so `Lag n` with
 //! `n >= 1` reinforces only the first unit.
 //!
@@ -135,6 +143,13 @@ impl Schedule for Lag {
     fn reset(&mut self) {
         self.current.clear();
         self.history.clear();
+        self.last_now = None;
+    }
+
+    /// Keep the last `n` completed units, drop the responses of a unit
+    /// left open, and start the clock again.
+    fn new_session(&mut self) {
+        self.current.clear();
         self.last_now = None;
     }
 

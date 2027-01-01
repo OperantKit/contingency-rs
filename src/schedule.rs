@@ -110,6 +110,19 @@ pub trait Schedule: Send {
     /// Return the schedule to its post-construction state.
     fn reset(&mut self);
 
+    /// Close the current session and start the next one, whose clock
+    /// starts again at 0.
+    ///
+    /// The default is [`Schedule::reset`]: a session starts from the
+    /// post-construction state. [`crate::schedules::Lag`] keeps its
+    /// completed units, so the comparison set is continuous over
+    /// sessions (Page & Neuringer, 1985). The compound and wrapper
+    /// schedules (Timeout, ResponseCost, Tandem and the others) use the
+    /// default and do not pass the call on, so a Lag inside them is reset.
+    fn new_session(&mut self) {
+        self.reset();
+    }
+
     /// Start the next cycle at `now`, where an enclosing compound has
     /// just delivered a reinforcer.
     ///
@@ -327,6 +340,10 @@ impl<T: Schedule + ?Sized> Schedule for Box<T> {
 
     fn reset(&mut self) {
         (**self).reset()
+    }
+
+    fn new_session(&mut self) {
+        (**self).new_session()
     }
 
     fn restart(&mut self, now: f64, reinforced: bool) {

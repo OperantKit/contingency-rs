@@ -342,6 +342,13 @@ impl PySchedule {
         self.inner.reset();
     }
 
+    /// Close the current session and start the next one, whose clock
+    /// starts again at 0 (``Schedule::new_session``). Same as
+    /// :meth:`reset` except for Lag, which keeps its completed units.
+    fn new_session(&mut self) {
+        self.inner.new_session();
+    }
+
     /// Report whether a response ``event`` at ``now`` would reinforce,
     /// without changing this schedule's state.
     ///

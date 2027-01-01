@@ -34,6 +34,7 @@ Rust mirrors (navigation pointers for this crate):
 pub trait Schedule {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome>;
     fn reset(&mut self);
+    fn new_session(&mut self) { self.reset() }
     fn restart(&mut self, now: f64, reinforced: bool) { self.reset() }
 }
 ```
@@ -104,6 +105,15 @@ Returns the schedule to the state it had immediately after construction.
 
 `reset()` does **not** change the configured parameters (ratio, mean,
 step function, component list, COD value, etc.).
+
+### `new_session()` (Rust)
+
+Closes the current session and starts the next one, whose clock starts
+again at 0. It is `reset()` for every schedule but `Lag`, which keeps its
+last `n` completed units and drops the responses of a unit left open, so
+that the first units of a session are compared with the last units of the
+previous one. The compound and wrapper schedules do not pass the call on:
+a `Lag` inside them is reset.
 
 ### `restart(now, reinforced)` (Rust)
 

@@ -34,6 +34,7 @@ Rust 側のミラー (本 crate の navigation ポインタ)：
 pub trait Schedule {
     fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome>;
     fn reset(&mut self);
+    fn new_session(&mut self) { self.reset() }
     fn restart(&mut self, now: f64, reinforced: bool) { self.reset() }
 }
 ```
@@ -105,6 +106,14 @@ class Schedule(Protocol):
 
 `reset()` は構成済みパラメータ (比率、平均、ステップ関数、コンポ
 ーネントリスト、COD 値など) を **変更しない**。
+
+### `new_session()` (Rust)
+
+今のセッションを閉じ、次のセッションを始める。次のセッションの時計は 0 から
+始まる。`Lag` 以外のスケジュールでは `reset()` と同じ。`Lag` は完了した直前の
+`n` 単位を残し、書きかけの単位の反応を捨てるので、セッションの最初の単位は
+前のセッションの最後の単位と比べられる。複合スケジュールと包むスケジュールは
+この呼び出しを中へ渡さないので、中の `Lag` は reset される。
 
 ### `restart(now, reinforced)` (Rust)
 
