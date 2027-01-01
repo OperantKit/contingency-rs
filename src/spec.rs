@@ -386,7 +386,8 @@ fn build_wrapper(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
                 p.opt_str("unit")?.unwrap_or("token").to_string(),
                 p.opt_f64("initial_balance")?,
             )?
-            .with_payoff(p.opt_f64("payoff")?.unwrap_or(0.0))?,
+            .with_payoff(p.opt_f64("payoff")?.unwrap_or(0.0))?
+            .with_floor_at_zero(p.opt_bool("floor_at_zero")?.unwrap_or(false))?,
         ),
         _ => return Err(unknown_type(ty)),
     };

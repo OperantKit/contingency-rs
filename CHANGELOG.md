@@ -4,6 +4,7 @@
 
 ### Added
 
+- `ResponseCost::with_floor_at_zero` (spec key `floor_at_zero`, default false): the balance stops at zero instead of becoming negative, as in Pietras, Brandt, & Searcy (2010), where the total was never negative and money was lost only while it was above $0.00. A cost larger than what is left takes what is left; a response at zero costs nothing and still reaches the inner schedule; `payoff` is credited after the cost. It needs `initial_balance`; without it the setting is a `Config` error.
 - `hw::wire`: the messages between a host that runs the schedule and an apparatus in another process, as `HostMessage` and `ApparatusMessage`. `docs/en/apparatus-wire.md` specifies the format.
 - `Schedule::advance`, `Schedule::step` without an outcome when nothing happened. A compound answers it in a time that does not depend on how deep it is nested.
 - `Schedule::wake` and `Schedule::missed`, with which a schedule says until when its steps change nothing. A compound leaves these steps out. Both have defaults that are right for every schedule.

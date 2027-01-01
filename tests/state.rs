@@ -190,6 +190,24 @@ fn response_cost_of_a_step_that_fails_is_not_taken() {
 }
 
 #[test]
+fn response_cost_spec_floor_at_zero_stops_the_balance() {
+    let spec = |floor: serde_json::Value| {
+        json!({"type": "ResponseCost", "params": {
+            "inner": fr(1), "amount": 5.0, "initial_balance": 3.0, "floor_at_zero": floor
+        }})
+    };
+    for (floor, expected) in [(true, 0.0), (false, -2.0)] {
+        let mut s = build(spec(json!(floor)));
+        respond(s.as_mut(), 1.0);
+        assert_eq!(
+            get(s.as_ref(), "balance"),
+            Some(MetaValue::Float(expected)),
+            "floor_at_zero = {floor}"
+        );
+    }
+}
+
+#[test]
 fn a_boxed_schedule_forwards_its_state() {
     let mut s = build(json!({"type": "Tandem", "params": {"components": [fr(1), fr(2)]}}));
     respond(s.as_mut(), 1.0);
