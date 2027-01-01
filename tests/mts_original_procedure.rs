@@ -24,6 +24,7 @@
 
 use serde_json::{json, Value};
 
+use contingency::schedules::{MatchingToSample, TrialType};
 use contingency::spec::from_spec;
 use contingency::types::MetaValue;
 use contingency::{ResponseEvent, Schedule};
@@ -366,4 +367,179 @@ fn fixed_positions_without_trial_types_are_rejected() {
     let r = from_spec(&json!({"type": "MatchingToSample", "params": {
         "n_comparisons": 2, "shuffle_positions": false}}));
     assert!(r.is_err());
+}
+
+// One order of the trial types, repeated through the session
+// (`reshuffle_blocks: false`).
+
+/// Run `n` trials of `original_params` timing from `t0`, each ended by a
+/// correct choice, and return the trial type and the comparison positions
+/// of each.
+fn run_trials(m: &mut dyn Schedule, n: usize, t0: f64) -> Vec<(usize, MetaValue)> {
+    let mut t = t0;
+    let mut seen = Vec::new();
+    for _ in 0..n {
+        press(m, "sample", t);
+        seen.push((
+            state_int(m, "current_type_index") as usize,
+            m.state().get("current_positions").unwrap().clone(),
+        ));
+        let right = state_str(m, "correct_operandum");
+        press(m, &right, t + 1.0);
+        t += 1.0 + 3.0 + 25.0;
+        m.step(t, None).unwrap();
+    }
+    seen
+}
+
+fn order(seen: &[(usize, MetaValue)]) -> Vec<usize> {
+    seen.iter().map(|(index, _)| *index).collect()
+}
+
+fn repeated_params() -> Value {
+    let mut params = original_params();
+    params["reshuffle_blocks"] = json!(false);
+    params
+}
+
+#[test]
+fn the_order_of_the_first_block_is_repeated_through_the_session() {
+    // 140 trials a day: 11 blocks of 12 and 8 trials of the next.
+    let seen = order(&run_trials(build(repeated_params()).as_mut(), 140, 0.0));
+    let mut sorted = seen[..12].to_vec();
+    sorted.sort_unstable();
+    assert_eq!(sorted, (0..12).collect::<Vec<_>>());
+    for (trial, index) in seen.iter().enumerate() {
+        assert_eq!(*index, seen[trial % 12], "trial {trial}");
+    }
+}
+
+#[test]
+fn by_default_each_block_is_shuffled_anew() {
+    let seen = run_trials(original().as_mut(), 36, 0.0);
+    let blocks = order(&seen);
+    assert_ne!(blocks[..12], blocks[12..24]);
+    assert_ne!(blocks[12..24], blocks[24..]);
+    let mut params = original_params();
+    params["reshuffle_blocks"] = json!(true);
+    assert_eq!(run_trials(build(params).as_mut(), 36, 0.0), seen);
+    // The first block does not depend on the setting.
+    let repeated = run_trials(build(repeated_params()).as_mut(), 12, 0.0);
+    assert_eq!(repeated, seen[..12]);
+}
+
+#[test]
+fn reset_starts_the_repeated_order_from_its_beginning() {
+    let mut m = build(repeated_params());
+    let first = run_trials(m.as_mut(), 24, 0.0);
+    m.reset();
+    run_trials(m.as_mut(), 5, 0.0);
+    m.reset();
+    assert_eq!(run_trials(m.as_mut(), 24, 0.0), first);
+}
+
+#[test]
+fn a_longer_table_lists_each_trial_type_several_times() {
+    // 84 trials, each of the 12 conditions seven times.
+    let rows = table_1();
+    let table: Vec<Value> = (0..84)
+        .map(|i| rows.as_array().unwrap()[i % 12].clone())
+        .collect();
+    let mut params = repeated_params();
+    params["trial_types"] = Value::Array(table);
+    let seen = order(&run_trials(build(params).as_mut(), 252, 0.0));
+    let mut sorted = seen[..84].to_vec();
+    sorted.sort_unstable();
+    assert_eq!(sorted, (0..84).collect::<Vec<_>>());
+    assert_eq!(seen[..84], seen[84..168]);
+    assert_eq!(seen[..84], seen[168..]);
+}
+
+#[test]
+fn the_positions_are_still_shuffled_on_each_trial() {
+    let mut params = repeated_params();
+    params["shuffle_positions"] = json!(true);
+    let seen = run_trials(build(params).as_mut(), 60, 0.0);
+    let index = order(&seen);
+    assert!((12..60).all(|trial| index[trial] == index[trial % 12]));
+    assert!((12..60).any(|trial| seen[trial].1 != seen[trial % 12].1));
+}
+
+#[test]
+fn a_correction_trial_does_not_use_up_a_place_in_the_repeated_order() {
+    let mut params = repeated_params();
+    params["correction"] = json!({"mode": "unlimited"});
+    let mut m = build(params);
+    let first = order(&run_trials(m.as_mut(), 12, 0.0));
+    let mut t = 12.0 * 29.0;
+    press(m.as_mut(), "sample", t);
+    let wrong = wrong_operandum(m.as_ref());
+    press(m.as_mut(), wrong, t + 1.0);
+    t += 29.0;
+    m.step(t, None).unwrap();
+    // The repeat of the first trial, then the rest of the order.
+    assert_eq!(order(&run_trials(m.as_mut(), 12, t)), first);
+}
+
+#[test]
+fn probe_trials_keep_their_places_in_the_repeated_order() {
+    let types = table_1();
+    let mut params = repeated_params();
+    params["trial_types"] = Value::Array(types.as_array().unwrap()[..8].to_vec());
+    params["probe_trial_types"] = Value::Array(types.as_array().unwrap()[8..].to_vec());
+    let seen = order(&run_trials(build(params).as_mut(), 36, 0.0));
+    assert_eq!(seen[..12], seen[12..24]);
+    assert_eq!(seen[..12], seen[24..]);
+    assert!(seen[..12].iter().any(|index| *index >= 8));
+}
+
+#[test]
+fn a_repeated_order_without_trial_types_is_rejected() {
+    for params in [
+        json!({"n_comparisons": 2, "reshuffle_blocks": false}),
+        json!({"n_comparisons": 2, "reshuffle_blocks": "no", "trial_types": table_1()}),
+    ] {
+        let r = from_spec(&json!({"type": "MatchingToSample", "params": params.clone()}));
+        assert!(r.is_err(), "accepted {params}");
+    }
+}
+
+#[test]
+fn the_builder_takes_the_setting_before_or_after_the_trial_types() {
+    let types = || -> Vec<TrialType> {
+        (0..8)
+            .map(|i| TrialType::new(format!("s{i}"), "a", ["a", "b"]))
+            .collect()
+    };
+    let base = || MatchingToSample::new(2, 0.0, 5.0, None, None, 0.0, Some(0)).unwrap();
+    let blocks = |mut m: MatchingToSample| -> Vec<String> {
+        (0..24)
+            .map(|trial| {
+                let t = f64::from(trial);
+                m.step(t, None).unwrap();
+                let sample = m.current_sample().unwrap().to_string();
+                let right = m.correct_operandum().to_string();
+                press(&mut m, &right, t);
+                sample
+            })
+            .collect()
+    };
+    let after = blocks(
+        base()
+            .with_trial_types(Some(types()), None)
+            .unwrap()
+            .with_reshuffled_blocks(false),
+    );
+    assert_eq!(after[..8], after[8..16]);
+    assert_eq!(after[..8], after[16..]);
+    let before = blocks(
+        base()
+            .with_reshuffled_blocks(false)
+            .with_trial_types(Some(types()), None)
+            .unwrap(),
+    );
+    assert_eq!(before, after);
+    let reshuffled = blocks(base().with_trial_types(Some(types()), None).unwrap());
+    assert_eq!(reshuffled[..8], after[..8]);
+    assert_ne!(reshuffled[..8], reshuffled[8..16]);
 }

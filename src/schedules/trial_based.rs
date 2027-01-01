@@ -222,7 +222,9 @@ type Meta = alloc::collections::BTreeMap<String, MetaValue>;
 /// With [`MatchingToSample::with_trial_types`], each block presents every
 /// baseline and probe trial type once in a shuffled order, and the
 /// comparison positions are shuffled at the start of each trial. Probe
-/// trials are scored but never consequated.
+/// trials are scored but never consequated. Each block is shuffled anew,
+/// or the order of the first is repeated
+/// ([`MatchingToSample::with_reshuffled_blocks`]).
 ///
 /// With [`MatchingToSample::with_correction`], a baseline trial that ends
 /// incorrect (a wrong choice or a timeout) is followed, after the ITI, by
@@ -258,10 +260,17 @@ type Meta = alloc::collections::BTreeMap<String, MetaValue>;
 ///   f64::INFINITY`;
 /// * each of 12 conditions (sample hue, nonmatching hue, side of the
 ///   matching key) once per randomized block — trial types listed with
-///   their sides and [`MatchingToSample::with_shuffled_positions`]`(false)`.
-///   Each block is shuffled anew; the original's "randomized each day,
-///   and the randomized block repeated" may instead mean one order
-///   repeated through the session, which this schedule does not offer.
+///   their sides and [`MatchingToSample::with_shuffled_positions`]`(false)`;
+/// * the order is drawn each day and the block repeated to the end of the
+///   session — [`MatchingToSample::with_reshuffled_blocks`]`(false)`.
+///
+/// The last point is a reading: the sentence on the order (p. 282) does
+/// not say whether the block is shuffled again before it is repeated. One
+/// order is the likelier meaning. Blough (1959, p. 152) repeated a
+/// randomized program after every 20 presentations, and Berryman et al.
+/// (1963, p. 102) changed the order of their trials only several times
+/// during the experiment, and took the unchanged accuracy after a change
+/// as evidence that the birds did not go by the sequence.
 ///
 /// # References
 ///
@@ -318,6 +327,8 @@ struct Matching {
     consequence_duration: f64,
     incorrect_duration: f64,
     shuffle_positions: bool,
+    /// Shuffle every block; otherwise repeat the order of the first.
+    reshuffle_blocks: bool,
     outcome_duration: f64,
     /// Whether the consequence phase is the timeout of an incorrect choice.
     in_timeout: bool,
@@ -348,6 +359,7 @@ impl core::fmt::Debug for MatchingToSample {
             .field("consequence_duration", &rule.consequence_duration)
             .field("incorrect_duration", &rule.incorrect_duration)
             .field("shuffle_positions", &rule.shuffle_positions)
+            .field("reshuffle_blocks", &rule.reshuffle_blocks)
             .field("outcome_duration", &rule.outcome_duration)
             .finish()
     }
@@ -412,6 +424,7 @@ impl MatchingToSample {
             consequence_duration: 0.0,
             incorrect_duration: 0.0,
             shuffle_positions: true,
+            reshuffle_blocks: true,
             outcome_duration: 0.0,
             in_timeout: false,
             stopped: 0.0,
@@ -504,6 +517,33 @@ impl MatchingToSample {
         self.table
             .change(|rule: &mut Matching| rule.set_shuffled_positions(shuffle))?;
         Ok(self)
+    }
+
+    /// Whether each block of trial types is shuffled anew (`true`, the
+    /// default) or the order of the first block is repeated until the
+    /// schedule is reset or restarted (`false`), as Blough (1959, p. 152)
+    /// did with a program of 20 trials. Without trial types it has no
+    /// effect (in a spec, `reshuffle_blocks: false` then is an error).
+    ///
+    /// The block is the whole list of baseline and probe trial types. A
+    /// program longer than the number of different trial types is a list
+    /// with each of them several times, shuffled as a whole. Berryman et
+    /// al. (1963, p. 102) gave 84 trials, each of 12 conditions seven
+    /// times, in an order from a set of random permutations: if that is
+    /// one order of the 12, list them once; if it is one order of the 84,
+    /// list them seven times. Seven different orders of the 12, repeated
+    /// together, cannot be set, nor can an order of your own: the order is
+    /// always drawn from the seed.
+    ///
+    /// Only the order of the trial types is repeated. The comparison
+    /// positions are still shuffled on each trial, unless
+    /// [`MatchingToSample::with_shuffled_positions`]`(false)` fixes them.
+    /// A reset draws the order again from the seed: the same one, or a new
+    /// one without a seed.
+    pub fn with_reshuffled_blocks(mut self, reshuffle: bool) -> Self {
+        self.table
+            .change(|rule: &mut Matching| rule.reshuffle_blocks = reshuffle);
+        self
     }
 
     /// Set the correction procedure. `Bounded(0)` is rejected.
@@ -728,9 +768,11 @@ impl Matching {
             return format!("choice_{idx}");
         };
         if self.block_pos >= self.block_order.len() {
-            let mut order: Vec<usize> = (0..types.len()).collect();
-            self.rng.shuffle(&mut order);
-            self.block_order = order;
+            if self.reshuffle_blocks || self.block_order.is_empty() {
+                let mut order: Vec<usize> = (0..types.len()).collect();
+                self.rng.shuffle(&mut order);
+                self.block_order = order;
+            }
             self.block_pos = 0;
         }
         let type_index = self.block_order[self.block_pos];

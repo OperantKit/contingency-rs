@@ -656,6 +656,15 @@ fn build_matching_to_sample(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
                     }
                     shuffle
                 })?
+                .with_reshuffled_blocks({
+                    let reshuffle = p.opt_bool("reshuffle_blocks")?.unwrap_or(true);
+                    if !reshuffle && p.get("trial_types").is_none() {
+                        return Err(config(
+                            "MatchingToSample: reshuffle_blocks false requires trial_types".into(),
+                        ));
+                    }
+                    reshuffle
+                })
                 .with_correction(p.opt_correction("correction")?)?
                 .with_observing_response(p.opt_bool("observing_response")?.unwrap_or(false))?
                 .with_retention_interval(p.opt_f64("retention_interval")?.unwrap_or(0.0))?
