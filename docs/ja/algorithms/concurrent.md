@@ -9,6 +9,10 @@ interaction and response independence. *Journal of the Experimental
 Analysis of Behavior*, 6(2), 253-263.
 https://doi.org/10.1901/jeab.1963.6-253
 
+Dreyfus, L. R., DePorto-Callan, D., & Pesillo, S. A. (1993). Changeover
+contingencies and choice on concurrent schedules. *Animal Learning &
+Behavior*, 21(3), 203-213. https://doi.org/10.3758/BF03197983
+
 Herrnstein, R. J. (1961). Relative and absolute strength of response
 as a function of frequency of reinforcement. *JEAB*, 4(3), 267-272.
 https://doi.org/10.1901/jeab.1961.4-267
@@ -17,6 +21,11 @@ Newby, W., Memmott, J., & Kendall, S. B. (1978). Effects of a limited
 hold on changeovers maintained by concurrent interval schedules of
 reinforcement. *The Psychological Record*, 28(3), 445-453.
 https://doi.org/10.1007/BF03394556
+
+Pliskoff, S. S., & Fetterman, J. G. (1981). Undermatching and
+overmatching: The fixed-ratio changeover requirement. *Journal of the
+Experimental Analysis of Behavior*, 36(1), 21-27.
+https://doi.org/10.1901/jeab.1981.36-21
 
 ## 数学的定義
 
@@ -73,13 +82,24 @@ COD の間に B のコンポーネントが設定した強化子は捨てられ�
 
 `frco > 0` の場合、切り替えは新しい operandum 上で `frco` 回連続で
 反応して初めて *チェンジオーバーとしてカウントされる*。COD タイマ
-ーはその `frco` 番目の反応でのみアームされる。新しい operandum 上
-の反応 `1..frco-1` はまだ「チェンジオーバー」ではないため、COD の
-ゲート対象には **ならない**。他の operandum への反応が入ると連続は
-途切れる。operandum が 3 つ以上のとき、ある新しい operandum への反応
-は、別の operandum への切り替えの回数に数えない。(`contingency-dsl`
-の FRCO は、新しい operandum への N 回の反応の後に初めて強化が得られる、
-という定義である。ここでは反応 `1..frco-1` も強化されうる。)
+ーはその `frco` 番目の反応でのみアームされる。反応 `1..frco-1` は
+強化されず、コンポーネントにも渡らない。コンポーネントは tick だけで
+進むので、その反応は比率の回数に入らず、用意済みの強化子は残る。
+`frco` 番目の反応はコンポーネントに渡り、強化されうる。したがって
+`frco = 1` は要求なしと同じになる (Pliskoff & Fetterman, 1981, p. 25)。
+他の operandum への反応が入ると連続は途切れる。operandum が 3 つ以上の
+とき、ある新しい operandum への反応は、別の operandum への切り替えの
+回数に数えない。operandum ごとの罰スケジュールは、その operandum への
+反応を全部受け取る。時間経過で出た強化子は、ほかの step と同じように
+渡す。
+
+論文の手続きでは、主キー 1 つと、別の切り替えキーを使う。比率は
+切り替えキーへの反応で満たし、その間はスケジュールが止まり、満たした
+後の主キーへの最初の反応が強化されうる (Dreyfus, DePorto-Callan, &
+Pesillo, 1993; Pliskoff & Fetterman, 1981)。スケジュールごとに operandum
+がある場合の数え方は書かれていない。次の 2 点はこの実装の選択である。
+比率は新しい operandum 上で数え、強化されうる反応もその回数に含める。
+比率の間もコンポーネントの時計は進む。
 
 ## 状態変数
 
@@ -117,9 +137,11 @@ fn step(now, event):
     // 反応自体はそれが開く COD の対象となる。
     register_event(operandum, now)
     gated = cod_active(operandum, now)
+    // FRCO の連続の途中。全コンポーネントが tick を受け取る。
+    counting = new_operandum is not None
 
-    outcome, held = advance_components(now, event, gated)
-    if not gated:
+    outcome, held = advance_components(now, None if counting else event, gated)
+    if not gated and not counting:
         outcome = deliver_pending(operandum, now, outcome)
 
     if 罰が発火した:

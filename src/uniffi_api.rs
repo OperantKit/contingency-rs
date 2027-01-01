@@ -516,8 +516,9 @@ impl UniffiSchedule {
     /// parallel arrays and must have the same length. `cod` is the
     /// post-changeover lockout duration in the same time unit as
     /// `step`'s `now`; `frco` is the number of consecutive responses on
-    /// the new operandum required to confirm a changeover (0 = every
-    /// switch counts immediately).
+    /// the new operandum required to confirm a changeover; those before
+    /// the last are not reinforced (0 and 1 = every switch counts
+    /// immediately).
     ///
     /// References: Catania, A. C. (1963); Herrnstein, R. J. (1961).
     #[uniffi::constructor]

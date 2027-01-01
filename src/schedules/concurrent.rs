@@ -33,12 +33,24 @@
 //! With `frco > 0`, a switch is not counted as a changeover until the
 //! subject has emitted `frco` *consecutive* responses on the new
 //! operandum. The COD timer arms only on the `frco`-th such response
-//! (and at that response's timestamp). Responses `1..frco-1` on the
-//! new operandum are not yet "a changeover" and are therefore not
-//! gated; reinforcement on those early responses is allowed. A response
-//! on any other operandum breaks the run: with three or more operanda,
-//! the responses on one new operandum do not count toward a switch to
-//! another.
+//! (and at that response's timestamp). Responses `1..frco-1` are not
+//! reinforced and do not reach the component: they do not count toward
+//! its ratio, and a reinforcer it has set up waits. The `frco`-th
+//! response reaches the component and can be reinforced, so `frco = 1`
+//! is the same as no requirement, as an FR 1 changeover is the same as
+//! a COD of zero (Pliskoff & Fetterman, 1981, p. 25). A response on any
+//! other operandum breaks the run: with three or more operanda, the
+//! responses on one new operandum do not count toward a switch to
+//! another. A punisher of the operandum receives every response on it.
+//!
+//! The published procedure has one main key and a separate changeover
+//! key. The ratio is responded on the changeover key, the schedules stop
+//! during it, and the first response on the main key after it can be
+//! reinforced (Dreyfus et al., 1993; Pliskoff & Fetterman, 1981). It does
+//! not say how to count with one operandum per schedule. Two things are
+//! choices of this implementation: the ratio is counted on the new
+//! operandum and includes the response that can be reinforced, and the
+//! clocks of the components go on during the ratio.
 //!
 //! # Reinforcers that fall on the same step
 //!
@@ -62,10 +74,20 @@
 //! Analysis of Behavior*, 6(2), 253-263.
 //! <https://doi.org/10.1901/jeab.1963.6-253>
 //!
+//! Dreyfus, L. R., DePorto-Callan, D., & Pesillo, S. A. (1993).
+//! Changeover contingencies and choice on concurrent schedules. *Animal
+//! Learning & Behavior*, 21(3), 203-213.
+//! <https://doi.org/10.3758/BF03197983>
+//!
 //! Herrnstein, R. J. (1961). Relative and absolute strength of
 //! response as a function of frequency of reinforcement. *Journal of
 //! the Experimental Analysis of Behavior*, 4(3), 267-272.
 //! <https://doi.org/10.1901/jeab.1961.4-267>
+//!
+//! Pliskoff, S. S., & Fetterman, J. G. (1981). Undermatching and
+//! overmatching: The fixed-ratio changeover requirement. *Journal of the
+//! Experimental Analysis of Behavior*, 36(1), 21-27.
+//! <https://doi.org/10.1901/jeab.1981.36-21>
 
 #[allow(unused_imports)]
 use crate::prelude::*;
@@ -223,6 +245,9 @@ struct Turn {
     asked: usize,
     /// The component whose operandum the response is on.
     hit: Option<usize>,
+    /// The response is one of the FRCO run before the last: its component
+    /// does not receive it.
+    counting: bool,
     /// The COD holds back the reinforcers of this response.
     gated: bool,
     /// It did.
@@ -239,6 +264,7 @@ impl Turn {
     fn begin(&mut self) {
         self.asked = 0;
         self.hit = None;
+        self.counting = false;
         self.gated = false;
         self.held = false;
         self.changeover_from = None;
@@ -302,7 +328,9 @@ impl Concurrent {
     ///   `>= 0` and finite.
     /// * `frco` — fixed-ratio changeover: number of consecutive responses on
     ///   a new operandum required for the switch to count as a
-    ///   changeover. `0` treats every switch as immediate.
+    ///   changeover. Those before the last of them are not reinforced and
+    ///   do not reach the component. `0` and `1` treat every switch as
+    ///   immediate.
     ///
     /// # Errors
     ///
@@ -506,7 +534,7 @@ impl Choice {
             }
             return;
         }
-        if turn.hit != Some(place) {
+        if turn.hit != Some(place) || turn.counting {
             if out.reinforced {
                 // A component that is itself a `Concurrent` has named an
                 // operandum of its own.
@@ -685,6 +713,7 @@ impl Choice {
             // that the response which completes a changeover is itself
             // covered by the COD window it opens (Catania, 1963).
             self.turn.changeover_from = self.register(hit, now);
+            self.turn.counting = self.new.is_some();
             self.turn.gated = self.cod_active(hit, now);
         }
         // What earlier steps left over is delivered at `now` at the earliest.
@@ -710,7 +739,7 @@ impl Choice {
                 None => self.takes_changeover(punisher - self.punish.len()),
             });
         }
-        if self.turn.hit != Some(place) {
+        if self.turn.hit != Some(place) || self.turn.counting {
             return Ok(false);
         }
         // Under COD, a reinforcer the component would deliver is held until
@@ -743,7 +772,7 @@ impl Choice {
             // Pure tick: a time-based component may have fired.
             return self.deferred.pop_front().unwrap_or_default();
         };
-        let outcome = if turn.gated {
+        let outcome = if turn.gated || turn.counting {
             turn.outcome
         } else {
             self.deliver_pending(hit, now, turn.outcome)
@@ -991,10 +1020,10 @@ impl Rule for Choice {
     }
 
     /// Not with a changeover requirement, which can hold the reinforcer for
-    /// a response.
+    /// a response. An FRCO of one is no requirement.
     fn needs_no_response(&self, inside: &Inside<'_>) -> bool {
         self.cod == 0.0
-            && self.frco == 0
+            && self.frco <= 1
             && self.cod_directional.is_none()
             && (0..self.keys.len()).any(|i| inside.needs_no_response(i))
     }
@@ -1238,7 +1267,7 @@ mod tests {
         let mut sch = Concurrent::new(comps, 1.0, 2).unwrap();
         assert!(sch.step(0.0, Some(&ev("left", 0.0))).unwrap().reinforced);
         let out = sch.step(0.5, Some(&ev("right", 0.5))).unwrap();
-        assert!(out.reinforced);
+        assert!(!out.reinforced);
         assert!(!out.meta.contains_key("cod_suppressed"));
     }
 
@@ -1258,8 +1287,8 @@ mod tests {
         let comps = make_two(Box::new(FR::new(1).unwrap()), Box::new(FR::new(1).unwrap()));
         let mut sch = Concurrent::new(comps, 1.0, 3).unwrap();
         sch.step(0.0, Some(&ev("left", 0.0))).unwrap();
-        assert!(sch.step(0.1, Some(&ev("right", 0.1))).unwrap().reinforced);
-        assert!(sch.step(0.2, Some(&ev("right", 0.2))).unwrap().reinforced);
+        assert!(!sch.step(0.1, Some(&ev("right", 0.1))).unwrap().reinforced);
+        assert!(!sch.step(0.2, Some(&ev("right", 0.2))).unwrap().reinforced);
         let out = sch.step(0.3, Some(&ev("right", 0.3))).unwrap();
         assert!(!out.reinforced);
         assert_eq!(out.meta.get("cod_suppressed"), Some(&MetaValue::Bool(true)));
@@ -1293,7 +1322,7 @@ mod tests {
         let out = sch.step(0.3, Some(&ev("B", 0.3))).unwrap();
         assert!(!out.reinforced);
         let out = sch.step(0.4, Some(&ev("C", 0.4))).unwrap();
-        assert!(out.reinforced);
+        assert!(!out.reinforced);
         assert!(!out.meta.contains_key("cod_suppressed"));
     }
 
@@ -1314,10 +1343,200 @@ mod tests {
                 let t = i as f64;
                 let out = sch.step(t, Some(&ev(op, t))).unwrap();
                 let held = out.meta.contains_key("cod_suppressed");
-                assert_eq!(out.reinforced, !held);
+                assert!(!(out.reinforced && held));
                 held
             })
             .collect()
+    }
+
+    /// The responses that are reinforced, one per second.
+    fn reinforced(sch: &mut Concurrent, operanda: &[&str]) -> Vec<bool> {
+        operanda
+            .iter()
+            .enumerate()
+            .map(|(i, op)| {
+                let t = i as f64;
+                sch.step(t, Some(&ev(op, t))).unwrap().reinforced
+            })
+            .collect()
+    }
+
+    #[test]
+    fn frco_reinforces_from_the_nth_response_after_a_switch() {
+        let run = [
+            "left", "right", "right", "right", "right", "left", "left", "left",
+        ];
+        let column = |frco| reinforced(&mut three_fr1(0.0, frco), &run);
+        assert_eq!(column(0), [true; 8]);
+        // A ratio of one is no requirement (Pliskoff & Fetterman, 1981).
+        assert_eq!(column(1), [true; 8]);
+        assert_eq!(
+            column(3),
+            [true, false, false, true, true, false, false, true]
+        );
+    }
+
+    #[test]
+    fn frco_counts_each_new_operandum_on_its_own() {
+        assert_eq!(
+            reinforced(
+                &mut three_fr1(0.0, 2),
+                &["left", "right", "key", "right", "right", "key", "key"]
+            ),
+            [true, false, false, false, true, false, true]
+        );
+    }
+
+    #[test]
+    fn frco_responses_do_not_count_toward_the_ratio_of_the_component() {
+        let comps = make_two(Box::new(FR::new(1).unwrap()), Box::new(FR::new(3).unwrap()));
+        let mut sch = Concurrent::new(comps, 0.0, 2).unwrap();
+        // The second response on `right` is the first of its FR 3.
+        assert_eq!(
+            reinforced(&mut sch, &["left", "right", "right", "right", "right"]),
+            [true, false, false, false, true]
+        );
+    }
+
+    #[test]
+    fn frco_does_not_stop_the_clock_and_keeps_the_reinforcer_set_up() {
+        let comps = make_two(
+            Box::new(FR::new(1).unwrap()),
+            Box::new(FI::new(2.0).unwrap()),
+        );
+        let mut sch = Concurrent::new(comps, 0.0, 3).unwrap();
+        // The interval of `right` ends at 2, during the ratio.
+        assert_eq!(
+            reinforced(
+                &mut sch,
+                &["left", "right", "right", "right", "right", "right"]
+            ),
+            [true, false, false, true, false, true]
+        );
+    }
+
+    #[test]
+    fn frco_keeps_what_the_cod_held() {
+        let nested = || -> Box<dyn Schedule> {
+            let inside: Vec<Box<dyn Schedule>> =
+                vec![Box::new(FR::new(1).unwrap()), Box::new(FR::new(1).unwrap())];
+            Box::new(crate::schedules::Tandem::new(inside).unwrap())
+        };
+        let comps = make_two(Box::new(FR::new(1).unwrap()), nested());
+        let mut sch = Concurrent::new(comps, 1.0, 2).unwrap();
+        let mut at = |op: &str, t: f64| sch.step(t, Some(&ev(op, t))).unwrap();
+        at("left", 0.0);
+        at("right", 1.0);
+        at("right", 1.1);
+        // The tandem is complete, and the COD holds its reinforcer.
+        assert!(at("right", 1.2).meta.contains_key("cod_suppressed"));
+        at("left", 5.0);
+        at("left", 5.1);
+        assert!(!at("right", 10.0).reinforced);
+        assert!(!at("right", 11.0).reinforced);
+        assert!(at("right", 12.0).reinforced);
+    }
+
+    #[test]
+    fn frco_of_one_lets_a_reinforcer_of_time_be_waited_for_as_zero_does() {
+        let waits = |frco| {
+            let times = || Box::new(FT::new(5.0).unwrap()) as Box<dyn Schedule>;
+            let inside = Concurrent::new(make_two(times(), times()), 0.0, frco).unwrap();
+            let links: Vec<Box<dyn Schedule>> =
+                vec![Box::new(FR::new(1).unwrap()), Box::new(inside)];
+            let components: Vec<Box<dyn Schedule>> = vec![
+                Box::new(crate::schedules::Tandem::new(links).unwrap()),
+                Box::new(EXT::new()),
+            ];
+            let mut sch = crate::schedules::Multiple::new(components, None)
+                .unwrap()
+                .with_component_duration(3.0)
+                .unwrap()
+                .with_delay_finished()
+                .unwrap();
+            (0..40)
+                .map(|i| {
+                    let t = f64::from(i) * 0.5;
+                    let response = (i == 4).then(|| ev("left", t));
+                    sch.step(t, response.as_ref()).unwrap().reinforced
+                })
+                .collect::<Vec<_>>()
+        };
+        assert!(waits(0).contains(&true));
+        assert_eq!(waits(1), waits(0));
+    }
+
+    #[test]
+    fn a_punisher_receives_the_responses_of_the_frco_run() {
+        let punish = [("right".to_string(), FR::new(1).unwrap())]
+            .into_iter()
+            .map(|(key, one)| (key, Box::new(one) as Box<dyn Schedule>))
+            .collect();
+        let comps = make_two(Box::new(FR::new(1).unwrap()), Box::new(FR::new(1).unwrap()));
+        let mut sch = Concurrent::with_extensions(comps, 0.0, 3, None, Some(punish)).unwrap();
+        let magnitudes: Vec<f64> = ["left", "right", "right", "right"]
+            .iter()
+            .enumerate()
+            .map(|(i, op)| {
+                let t = i as f64;
+                let out = sch.step(t, Some(&ev(op, t))).unwrap();
+                out.reinforcer.unwrap().magnitude
+            })
+            .collect();
+        assert_eq!(magnitudes, [1.0, -1.0, -1.0, 0.0]);
+    }
+
+    #[test]
+    fn frco_says_the_same_when_quiet_components_are_passed_over() {
+        let make = |frco| {
+            let inner = make_ab(
+                Box::new(FR::new(3).unwrap()),
+                Box::new(FI::new(4.0).unwrap()),
+            );
+            let inner = Concurrent::new(inner, 0.5, frco).unwrap();
+            let held = LimitedHold::new(FI::new(6.0).unwrap(), 2.0).unwrap();
+            let comps: IndexMap<String, Box<dyn Schedule>> = [
+                ("a".to_string(), Box::new(inner) as Box<dyn Schedule>),
+                ("b".to_string(), Box::new(held)),
+                ("c".to_string(), Box::new(FR::new(5).unwrap())),
+            ]
+            .into_iter()
+            .collect();
+            Concurrent::new(comps, 1.0, frco).unwrap()
+        };
+        for frco in [2, 3] {
+            let (mut some, mut all) = (make(frco), make(frco));
+            all.table.every = true;
+            let mut seed = 7_u32;
+            let mut op = 0;
+            let mut count = 0;
+            for i in 0..4000 {
+                seed = seed.wrapping_mul(1_103_515_245).wrapping_add(12_345);
+                let draw = seed >> 16;
+                if draw % 5 == 0 {
+                    op = (draw / 5 % 3) as usize;
+                }
+                let t = f64::from(i) * 0.25;
+                let response = (draw % 4 != 0).then(|| ev(["a", "b", "c"][op], t));
+                let out = some.step(t, response.as_ref()).unwrap();
+                assert_eq!(out, all.step(t, response.as_ref()).unwrap(), "{frco} {t}");
+                count += usize::from(out.reinforced);
+            }
+            assert!(count > 50, "{count}");
+        }
+    }
+
+    #[test]
+    fn frco_does_not_hold_back_a_reinforcer_of_time() {
+        let comps = make_two(
+            Box::new(FR::new(1).unwrap()),
+            Box::new(FT::new(2.0).unwrap()),
+        );
+        let mut sch = Concurrent::new(comps, 0.0, 3).unwrap();
+        assert_eq!(
+            reinforced(&mut sch, &["left", "right", "right", "right"]),
+            [true, false, true, false]
+        );
     }
 
     #[test]

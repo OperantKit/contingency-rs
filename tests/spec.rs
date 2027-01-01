@@ -436,14 +436,18 @@ fn concurrent_frco_is_passed_through() {
             "cod": 1.0, "frco": frco}})
     };
     // With frco 0 the first response on `b` is a changeover and falls
-    // inside the COD. With frco 2 it is not yet a changeover, so it is
-    // reinforced; the second response on `b` completes the changeover
-    // and is COD-gated.
-    let steps = [(0.5, Some("a")), (1.0, Some("b")), (1.5, Some("b"))];
+    // inside the COD. With frco 2 it is the first of the two responses
+    // that the changeover takes; the second completes it and opens the COD.
+    let steps = [
+        (0.5, Some("a")),
+        (1.0, Some("b")),
+        (1.5, Some("b")),
+        (2.1, Some("b")),
+    ];
     let mut s0 = build(spec(0));
     let mut s2 = build(spec(2));
-    assert_eq!(reinforced_at(&run(s0.as_mut(), &steps)), vec![0]);
-    assert_eq!(reinforced_at(&run(s2.as_mut(), &steps)), vec![0, 1]);
+    assert_eq!(reinforced_at(&run(s0.as_mut(), &steps)), vec![0, 3]);
+    assert_eq!(reinforced_at(&run(s2.as_mut(), &steps)), vec![0]);
 }
 
 #[test]

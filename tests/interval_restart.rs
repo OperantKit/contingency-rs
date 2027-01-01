@@ -726,7 +726,7 @@ fn restart_returns_compounds_to_their_initial_state() {
     c.restart(0.1, false);
     c.step(0.2, Some(&at(OP, 0.2))).unwrap();
     let o = c.step(0.3, Some(&at("b", 0.3))).unwrap();
-    assert!(o.reinforced && !o.meta.contains_key("cod_suppressed"));
+    assert!(!o.reinforced && !o.meta.contains_key("cod_suppressed"));
     let o = c.step(0.4, Some(&at("b", 0.4))).unwrap();
     assert!(o.meta.contains_key("cod_suppressed"));
 }
