@@ -202,7 +202,7 @@ unit 構造体上の `pub fn` 群として実装され、シード/検証付き�
 | Alternative | `Alternative` | `test_alternative.py` (22) | `Alternative` | `schedules/alternative.rs` (27) |
 | ProgressiveRatio | `ProgressiveRatio` + 3 step-fn ファクトリ | `test_progressive.py` (53) | 同 | `schedules/progressive.rs` (35) |
 | Timeout | `Timeout` | `test_timeout.py` (15) | `Timeout` | `schedules/timeout.rs` (6) |
-| ResponseCost | `ResponseCost` | `test_response_cost.py` (18) | `ResponseCost` | `schedules/response_cost.rs` (8) |
+| ResponseCost | `ResponseCost` | `test_response_cost.py` (25) | `ResponseCost` | `schedules/response_cost.rs` (12) |
 | AdjustingSchedule | `AdjustingSchedule` | `test_adjusting.py` (37) | `AdjustingSchedule` | `schedules/adjusting.rs` (9) |
 | InterlockingSchedule | `InterlockingSchedule` | *(なし; integration でカバー)* | `InterlockingSchedule` | `schedules/interlocking.rs` (8) |
 | SecondOrder | `SecondOrder` | *(なし)* | `SecondOrder` | `schedules/second_order.rs` (4) |

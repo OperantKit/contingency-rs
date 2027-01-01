@@ -665,7 +665,12 @@ fn an_inner_schedule_not_stepped_since_its_reinforcer_draws_one_interval() {
     for (name, mut s) in compounds {
         let t = want[0] + 0.1;
         assert!(respond(s.as_mut(), t).reinforced, "{name}");
-        assert!(!respond(s.as_mut(), t + 0.05).reinforced, "{name}");
+        if name == "Timeout" {
+            // The timeout drops this response, so the inner VI is not
+            // stepped. ResponseCost passes every response on, so it is
+            // restarted straight after its reinforcer instead.
+            assert!(!respond(s.as_mut(), t + 0.05).reinforced, "{name}");
+        }
         s.restart(t + 0.05, false);
         assert_eq!(s.state().get("in_timeout").cloned(), in_timeout(name));
         if name == "ResponseCost" {

@@ -1,11 +1,23 @@
 //! Response-cost schedule wrapper — Weiner (1962); Hackenberg (2009).
 //!
-//! Each target response debits a fixed amount from an accumulated
-//! balance. When `initial_balance` is `None`, the balance is unlimited
-//! and cost is purely informational. When a finite balance is set, a
-//! response that cannot be afforded is silently dropped (inner
-//! schedule is not stepped) and the outcome carries a
-//! `cost_insufficient` meta flag.
+//! Each target response debits `amount` from a score, and each
+//! reinforcer from the inner schedule credits `payoff` to the same
+//! score; a shock or a punisher credits nothing. Every response reaches
+//! the inner schedule whatever the score: the score never gates
+//! responding.
+//!
+//! This follows Weiner (1962, p. 202). One counter held the subject's
+//! score: it added 100 points for each detected signal and, in the
+//! cost condition, subtracted one point for each observer response
+//! (cost/payoff = 1/100). An observer response produced a scheduled
+//! signal regardless of the score; the procedure describes no rule that
+//! makes a response ineffective when the score is low. Weiner does not
+//! say what happened below zero, so the score here is plain arithmetic
+//! and may become negative.
+//!
+//! When `initial_balance` is `None`, no score is kept and the cost is
+//! nominal. `payoff` defaults to 0 (no credit) and is set with
+//! [`ResponseCost::with_payoff`].
 //!
 //! # References
 //!
@@ -42,7 +54,37 @@ struct Cost {
     amount: f64,
     unit: String,
     initial_balance: Option<f64>,
+    payoff: f64,
     balance: Option<f64>,
+}
+
+impl Cost {
+    /// The answer of the inner schedule: a response costs `amount`, then a
+    /// reinforcer credits the payoff. A step that fails costs nothing,
+    /// because it can be tried again.
+    fn hear(&mut self, responded: bool, outcome: &Outcome) {
+        let Some(balance) = &mut self.balance else {
+            return;
+        };
+        if responded {
+            *balance -= self.amount;
+        }
+        if has_reinforcer(outcome) {
+            *balance += self.payoff;
+        }
+    }
+}
+
+/// Whether a reinforcer was delivered. A shock or a punisher alone is also
+/// `reinforced`, with a negative magnitude; one that came together with a
+/// reinforcer has `base_fired`.
+fn has_reinforcer(outcome: &Outcome) -> bool {
+    let punished = outcome
+        .reinforcer
+        .as_ref()
+        .is_some_and(|r| r.magnitude <= 0.0);
+    outcome.reinforced
+        && (!punished || outcome.meta.get("base_fired") == Some(&MetaValue::Bool(true)))
 }
 
 impl core::fmt::Debug for ResponseCost {
@@ -52,6 +94,7 @@ impl core::fmt::Debug for ResponseCost {
             .field("amount", &rule.amount)
             .field("unit", &rule.unit)
             .field("initial_balance", &rule.initial_balance)
+            .field("payoff", &rule.payoff)
             .field("balance", &rule.balance)
             .field("last_now", &self.table.last_now())
             .finish()
@@ -87,11 +130,34 @@ impl ResponseCost {
             amount,
             unit,
             initial_balance,
+            payoff: 0.0,
             balance: initial_balance,
         };
         Ok(Self {
             table: Table::new(rule, vec![Some(inner)]),
         })
+    }
+
+    /// Set the score credited for each reinforcer of the inner schedule
+    /// (Weiner, 1962: 100 points per detection against a cost of 1).
+    ///
+    /// # Errors
+    ///
+    /// Returns [`ContingencyError::Config`] if `payoff` is negative or
+    /// not finite.
+    pub fn with_payoff(mut self, payoff: f64) -> Result<Self> {
+        if !payoff.is_finite() || payoff < 0.0 {
+            return Err(ContingencyError::Config(format!(
+                "ResponseCost requires payoff >= 0, got {payoff}"
+            )));
+        }
+        self.table.change(|rule: &mut Cost| rule.payoff = payoff);
+        Ok(self)
+    }
+
+    /// The score credited per reinforcer.
+    pub fn payoff(&self) -> f64 {
+        self.table.rule::<Cost>().payoff
     }
 
     /// The per-response cost amount.
@@ -104,7 +170,7 @@ impl ResponseCost {
         &self.table.rule::<Cost>().unit
     }
 
-    /// The current token balance (`None` = unlimited).
+    /// The current score (`None` if none is kept). It may be negative.
     pub fn balance(&self) -> Option<f64> {
         self.table.rule::<Cost>().balance
     }
@@ -115,22 +181,15 @@ schedule_by_table!(ResponseCost);
 impl Rule for Cost {
     fn step(&mut self, _place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
         if let Some(outcome) = said {
+            self.hear(at.response.is_some(), &outcome);
             return Ok(at.answer(outcome));
         }
-        // A step without a response costs nothing.
-        if let (Some(balance), Some(_)) = (self.balance, at.response) {
-            if balance < self.amount {
-                let out = Outcome::empty()
-                    .with_meta("cost_insufficient", MetaValue::Bool(true))
-                    .with_meta("unit", MetaValue::Str(self.unit.clone()));
-                return Ok(at.answer(out));
-            }
-            self.balance = Some(balance - self.amount);
+        // Every response reaches the inner schedule, whatever the score.
+        if !at.step_simple(0, at.response.is_some())? {
+            return Ok(at.ask(0));
         }
-        Ok(match at.step_simple(0, at.response.is_some())? {
-            true => Next::Said,
-            false => at.ask(0),
-        })
+        self.hear(at.response.is_some(), at.said());
+        Ok(Next::Said)
     }
 
     fn told(&mut self, note: Note, at: &mut At<'_>) {
@@ -240,20 +299,72 @@ mod tests {
     }
 
     #[test]
-    fn insufficient_balance_drops_response() {
-        let mut s =
-            ResponseCost::new(Box::new(FR::new(1).unwrap()), 3.0, "tok".into(), Some(5.0)).unwrap();
-        // First response consumes 3 → balance 2 → reinforced.
+    fn score_may_fall_below_zero_without_payoff() {
+        let mut s = ResponseCost::new(Box::new(FR::new(10).unwrap()), 2.0, "tok".into(), Some(3.0))
+            .unwrap();
+        respond(&mut s, 1.0);
+        respond(&mut s, 2.0);
+        assert_eq!(s.balance(), Some(-1.0));
+    }
+
+    #[test]
+    fn responses_reach_inner_after_score_runs_out() {
+        // Weiner (1962, p. 202): an observer response produced a signal
+        // when one was scheduled, whatever the score. With a balance of
+        // 5 and a cost of 1, the 6th and later responses still count.
+        let mut s = ResponseCost::new(
+            Box::new(FR::new(1).unwrap()),
+            1.0,
+            "point".into(),
+            Some(5.0),
+        )
+        .unwrap();
+        for t in 1..=10 {
+            let o = respond(&mut s, t as f64);
+            assert!(o.reinforced, "response {t} should be reinforced");
+            assert!(!o.meta.contains_key("cost_insufficient"));
+        }
+    }
+
+    #[test]
+    fn reinforcement_credits_payoff_to_the_score() {
+        // Weiner (1962): cost/payoff = 1/100.
+        let mut s = ResponseCost::new(
+            Box::new(FR::new(2).unwrap()),
+            1.0,
+            "point".into(),
+            Some(0.0),
+        )
+        .unwrap()
+        .with_payoff(100.0)
+        .unwrap();
         let o = respond(&mut s, 1.0);
-        assert!(o.reinforced);
-        assert_eq!(s.balance(), Some(2.0));
-        // Second response cannot afford 3 → dropped, inner not stepped.
-        let o = respond(&mut s, 2.0);
         assert!(!o.reinforced);
-        assert_eq!(
-            o.meta.get("cost_insufficient"),
-            Some(&MetaValue::Bool(true))
-        );
+        assert_eq!(s.balance(), Some(-1.0));
+        let o = respond(&mut s, 2.0);
+        assert!(o.reinforced);
+        assert_eq!(s.balance(), Some(98.0));
+    }
+
+    #[test]
+    fn payoff_is_validated() {
+        for bad in [-1.0, f64::NAN, f64::INFINITY] {
+            let s = ResponseCost::new(Box::new(FR::new(1).unwrap()), 1.0, "t".into(), None)
+                .unwrap()
+                .with_payoff(bad);
+            assert!(matches!(s, Err(ContingencyError::Config(_))), "{bad}");
+        }
+    }
+
+    #[test]
+    fn reset_restores_initial_balance_after_credit() {
+        let mut s = ResponseCost::new(Box::new(FR::new(1).unwrap()), 1.0, "t".into(), Some(2.0))
+            .unwrap()
+            .with_payoff(10.0)
+            .unwrap();
+        respond(&mut s, 1.0);
+        assert_eq!(s.balance(), Some(11.0));
+        s.reset();
         assert_eq!(s.balance(), Some(2.0));
     }
 

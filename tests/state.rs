@@ -101,6 +101,95 @@ fn response_cost_reports_a_limited_balance_only() {
 }
 
 #[test]
+fn response_cost_spec_payoff_credits_each_reinforcer() {
+    // Weiner (1962): one score, -1 per response, +100 per reinforcer.
+    let mut s = build(json!({"type": "ResponseCost", "params": {
+        "inner": fr(1), "amount": 1.0, "initial_balance": 0.0, "payoff": 100.0
+    }}));
+    respond(s.as_mut(), 1.0);
+    assert_eq!(get(s.as_ref(), "balance"), Some(MetaValue::Float(99.0)));
+}
+
+#[test]
+fn response_cost_credits_the_reinforcers_of_a_compound_and_of_time() {
+    // FR 2 in a Timeout, which answers through the table: -1 at each
+    // response, +10 at the reinforcer.
+    let mut s = build(json!({"type": "ResponseCost", "params": {
+        "inner": {"type": "Timeout", "params": {"inner": fr(2), "duration": 1.0}},
+        "amount": 1.0, "initial_balance": 0.0, "payoff": 10.0
+    }}));
+    let mut seen = Vec::new();
+    for t in [1.0, 2.0, 2.5] {
+        respond(s.as_mut(), t);
+        seen.push(get(s.as_ref(), "balance"));
+    }
+    assert_eq!(seen, [-1.0, 8.0, 7.0].map(|b| Some(MetaValue::Float(b))));
+
+    // FT 5 reinforces without a response, at no cost.
+    let mut s = build(json!({"type": "ResponseCost", "params": {
+        "inner": {"type": "FT", "params": {"interval": 5.0}},
+        "amount": 1.0, "initial_balance": 0.0, "payoff": 10.0
+    }}));
+    let reinforced: Vec<bool> = [0.0, 3.0, 5.0, 6.0]
+        .iter()
+        .map(|&t| s.step(t, None).unwrap().reinforced)
+        .collect();
+    assert_eq!(reinforced, [false, false, true, false]);
+    assert_eq!(get(s.as_ref(), "balance"), Some(MetaValue::Float(10.0)));
+}
+
+/// The balances after a response at 1, 2, 3, ...
+fn balances(inner: serde_json::Value, operanda: &[&str]) -> Vec<Option<MetaValue>> {
+    let mut s = build(json!({"type": "ResponseCost", "params": {
+        "inner": inner, "amount": 1.0, "initial_balance": 10.0, "payoff": 100.0
+    }}));
+    let mut seen = Vec::new();
+    for (i, operandum) in operanda.iter().enumerate() {
+        let now = (i + 1) as f64;
+        let event = ResponseEvent {
+            operandum: (*operandum).into(),
+            ..ResponseEvent::new(now)
+        };
+        let _ = s.step(now, Some(&event));
+        seen.push(get(s.as_ref(), "balance"));
+    }
+    seen
+}
+
+#[test]
+fn response_cost_credits_no_shock_and_no_punisher() {
+    let floats = |b: &[f64]| -> Vec<Option<MetaValue>> {
+        b.iter().map(|&b| Some(MetaValue::Float(b))).collect()
+    };
+    // Every response is punished; the third is reinforced too.
+    let overlay = json!({"type": "Overlay", "params": {"base": fr(3), "punisher": fr(1)}});
+    assert_eq!(balances(overlay, &["main"; 3]), floats(&[9.0, 8.0, 107.0]));
+    let concurrent = json!({"type": "Concurrent", "params": {
+        "components": {"L": fr(3), "R": fr(3)}, "punish": {"L": fr(1)}}});
+    assert_eq!(balances(concurrent, &["L"; 3]), floats(&[9.0, 8.0, 107.0]));
+
+    let mut s = build(json!({"type": "ResponseCost", "params": {
+        "inner": {"type": "Sidman", "params": {
+            "shock_shock_interval": 5.0, "response_shock_interval": 20.0}},
+        "amount": 1.0, "initial_balance": 10.0, "payoff": 100.0
+    }}));
+    s.step(0.0, None).unwrap();
+    assert!(s.step(5.0, None).unwrap().reinforced);
+    assert_eq!(get(s.as_ref(), "balance"), Some(MetaValue::Float(10.0)));
+}
+
+#[test]
+fn response_cost_of_a_step_that_fails_is_not_taken() {
+    // "X" is no operandum: the step fails and can be tried again.
+    let concurrent = json!({"type": "Concurrent", "params": {
+        "components": {"L": fr(2), "R": fr(2)}}});
+    assert_eq!(
+        balances(concurrent, &["X", "X", "L"]),
+        [10.0, 10.0, 9.0].map(|b| Some(MetaValue::Float(b)))
+    );
+}
+
+#[test]
 fn a_boxed_schedule_forwards_its_state() {
     let mut s = build(json!({"type": "Tandem", "params": {"components": [fr(1), fr(2)]}}));
     respond(s.as_mut(), 1.0);

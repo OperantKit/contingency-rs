@@ -379,12 +379,15 @@ fn build_wrapper(p: &Params<'_>) -> Result<Box<dyn Schedule>> {
             p.req_f64("duration")?,
             p.opt_bool("reset_on_response")?.unwrap_or(false),
         )?),
-        "ResponseCost" => Box::new(ResponseCost::new(
-            p.req_schedule("inner")?,
-            p.req_f64("amount")?,
-            p.opt_str("unit")?.unwrap_or("token").to_string(),
-            p.opt_f64("initial_balance")?,
-        )?),
+        "ResponseCost" => Box::new(
+            ResponseCost::new(
+                p.req_schedule("inner")?,
+                p.req_f64("amount")?,
+                p.opt_str("unit")?.unwrap_or("token").to_string(),
+                p.opt_f64("initial_balance")?,
+            )?
+            .with_payoff(p.opt_f64("payoff")?.unwrap_or(0.0))?,
+        ),
         _ => return Err(unknown_type(ty)),
     };
     Ok(schedule)

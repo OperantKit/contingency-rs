@@ -205,7 +205,7 @@ methods in the corresponding `test_*.py` file. The conformance corpus
 | Alternative | `Alternative` | `test_alternative.py` (22) | `Alternative` | `schedules/alternative.rs` (27) |
 | ProgressiveRatio | `ProgressiveRatio` + 3 step-fn factories | `test_progressive.py` (53) | same | `schedules/progressive.rs` (35) |
 | Timeout | `Timeout` | `test_timeout.py` (15) | `Timeout` | `schedules/timeout.rs` (6) |
-| ResponseCost | `ResponseCost` | `test_response_cost.py` (18) | `ResponseCost` | `schedules/response_cost.rs` (8) |
+| ResponseCost | `ResponseCost` | `test_response_cost.py` (25) | `ResponseCost` | `schedules/response_cost.rs` (12) |
 | AdjustingSchedule | `AdjustingSchedule` | `test_adjusting.py` (37) | `AdjustingSchedule` | `schedules/adjusting.rs` (9) |
 | InterlockingSchedule | `InterlockingSchedule` | *(none; covered via integration)* | `InterlockingSchedule` | `schedules/interlocking.rs` (8) |
 | SecondOrder | `SecondOrder` | *(none)* | `SecondOrder` | `schedules/second_order.rs` (4) |
