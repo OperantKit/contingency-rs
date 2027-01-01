@@ -114,21 +114,55 @@ fn a_step_says_that_a_component_could_not_pass_over() {
     );
 }
 
+/// A component fails at the steps at which it would fail alone.
 #[test]
 fn a_component_that_failed_is_asked_again() {
-    let mut schedule = from_spec(&json!({"type": "Alternative", "params": {
-        "first": {"type": "EXT", "params": {}},
-        "second": {"type": "VI", "params": {
-            "mean_interval": 1.0, "n_intervals": 3, "seed": 1,
-            "timing": "by_the_clock", "reinforcer_duration": 0.3,
-        }},
-    }}))
-    .unwrap();
+    let series = json!({"type": "VI", "params": {
+        "mean_interval": 1.0, "n_intervals": 3, "seed": 1,
+        "timing": "by_the_clock", "reinforcer_duration": 0.3,
+    }});
+    let inside = json!({"type": "Alternative", "params": {
+        "first": {"type": "EXT", "params": {}}, "second": series,
+    }});
     let far = 2e6;
-    schedule.step(0.0, None).unwrap();
-    schedule.restart(far, true);
-    schedule.step(far + 0.1, None).unwrap();
-    assert!(schedule.step(far + 0.1 - 5e-10, None).is_err());
-    assert!(schedule.pass_over(far + 0.1).is_err());
-    assert!(schedule.step(far + 0.11, None).is_err());
+    for spec in [&series, &inside] {
+        let mut schedule = from_spec(spec).unwrap();
+        schedule.step(0.0, None).unwrap();
+        schedule.restart(far, true);
+        for now in [far + 0.1, far + 0.1 - 5e-10] {
+            assert!(schedule.step(now, None).is_err(), "{now} of {spec}");
+        }
+        assert!(schedule.pass_over(far + 0.1).is_err(), "{spec}");
+        assert!(schedule.step(far + 0.11, None).is_err(), "{spec}");
+    }
+}
+
+#[test]
+fn a_pass_over_that_failed_is_tried_again() {
+    let heard = Heard::default();
+    let mut both = Conjunctive::new(Listener::boxed(&heard, 0.5), fr(3)).unwrap();
+    assert!(!respond(&mut both, 1.0).unwrap().reinforced);
+    for now in [2.0, 3.0, 4.0] {
+        assert!(respond(&mut both, now).is_err(), "{now}");
+    }
+}
+
+/// Until `wake` a step changes nothing, and it is not an error either.
+#[test]
+fn a_series_by_the_clock_wakes_before_it_is_too_late() {
+    for ty in ["VI", "VT", "RT"] {
+        let mut params = json!({"mean_interval": 1.0, "seed": 1,
+            "timing": "by_the_clock", "reinforcer_duration": 0.7});
+        if ty != "RT" {
+            params["n_intervals"] = json!(3);
+        }
+        let mut series = from_spec(&json!({"type": ty, "params": params})).unwrap();
+        series.step(0.0, None).unwrap();
+        // A reinforcer of another component is presented until 0.7 s later.
+        let late = 200_000.0;
+        series.last_reinforcer(late, Some(0.0));
+        let wake = series.wake().time;
+        assert!(series.step(late + 0.1, None).is_err(), "{ty}");
+        assert!(wake <= late + 0.1, "{ty}: {wake}");
+    }
 }

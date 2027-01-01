@@ -184,6 +184,12 @@ pub(super) fn check_passed(time: f64, mean: f64) -> Result<()> {
     Ok(())
 }
 
+/// A little before the first time at which [`check_passed`] fails for
+/// intervals of `mean`, the next of which was due at `due`.
+pub(super) fn too_late(due: f64, mean: f64) -> f64 {
+    due + mean * (MAX_PASSED * (1.0 - 1e-9))
+}
+
 /// The start of the current interval, kept by [`Timing`].
 #[derive(Debug, Clone, Default)]
 struct IntervalClock {
@@ -333,6 +339,19 @@ impl IntervalClock {
     /// FT: like [`Self::cancel`] with every interval `interval`.
     fn cancel_fixed(&mut self, now: f64, interval: f64) {
         self.start = Some(self.last_on_the_clock(now, interval).unwrap_or(now));
+    }
+
+    /// [`Self::wake`] of a series: [`Self::check_passed`] can fail before the
+    /// reinforcer in progress ends.
+    fn wake_series(&self, interval: f64, mean: f64) -> Wake {
+        let wake = self.wake(interval);
+        match (self.timing, self.start) {
+            (Timing::ByTheClock, Some(start)) => Wake {
+                time: wake.time.min(too_late(start, mean)),
+                ..wake
+            },
+            _ => wake,
+        }
     }
 
     /// By the clock, [`check_passed`] at `now` for intervals of `mean`.
@@ -714,7 +733,7 @@ impl Schedule for VT {
     }
 
     fn wake(&self) -> Wake {
-        self.clock.wake(self.required)
+        self.clock.wake_series(self.required, self.mean)
     }
 
     fn missed(&mut self, last: f64, _responses: u64) {
@@ -911,7 +930,7 @@ impl Schedule for RT {
     }
 
     fn wake(&self) -> Wake {
-        self.clock.wake(self.required)
+        self.clock.wake_series(self.required, self.mean)
     }
 
     fn missed(&mut self, last: f64, _responses: u64) {

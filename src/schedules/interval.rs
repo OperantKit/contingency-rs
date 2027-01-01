@@ -93,7 +93,7 @@ use crate::helpers::checks::check_step;
 use crate::helpers::fleshler_hoffman::{check_intervals, generate_intervals};
 use crate::helpers::py_random::PyRandom;
 use crate::schedule::{ArmableSchedule, Schedule, Wake};
-use crate::schedules::time_based::{check_passed, Timing};
+use crate::schedules::time_based::{check_passed, too_late, Timing};
 use crate::types::{Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
 
@@ -592,9 +592,16 @@ impl Schedule for VI {
         let due = self
             .presentation
             .available_from(self.arm_time, self.clock_mark);
-        if self.presentation.by_the_clock() && self.clock_mark + TIME_TOL >= due {
-            // A step that is too late is an error.
-            return Wake::EVERY;
+        if self.presentation.by_the_clock() {
+            // A step that is too late is an error, even while a reinforcer
+            // is presented.
+            if self.clock_mark + TIME_TOL >= due {
+                return Wake::EVERY;
+            }
+            return Wake {
+                time: due.min(too_late(self.arm_time, self.mean_interval)),
+                after: u64::MAX,
+            };
         }
         set_up_wake(due, self.clock_mark)
     }

@@ -138,9 +138,10 @@ impl Rule for Both {
                 side.owed = Some(at.now);
                 continue;
             }
-            side.passed = true;
             side.owed = None;
             at.tell_unasked(i, Note::PassOver(at.now))?;
+            // If it failed, the next step has to try again.
+            side.passed = true;
         }
         if !self.sides.iter().all(|side| side.satisfied) {
             return Ok(at.answer(Outcome::empty()));
