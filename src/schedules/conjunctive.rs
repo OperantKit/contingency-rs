@@ -65,7 +65,7 @@ use crate::schedule::{Schedule, Wake};
 use crate::schedules::table::{
     as_any, schedule_by_table, At, Inside, Labels, Missed, Next, Note, Rule, Table, Takes,
 };
-use crate::types::{MetaValue, Outcome, Reinforcer};
+use crate::types::{MetaValue, Outcome};
 use crate::Result;
 
 /// Conjunctive (AND) compound schedule of two components.
@@ -127,6 +127,10 @@ impl Rule for Both {
         for i in self.asked.map_or(0, |asked| asked + 1)..2 {
             let side = &mut self.sides[i];
             if !side.satisfied {
+                if at.step_simple(i, at.response.is_some())? {
+                    side.satisfied = at.said().reinforced;
+                    continue;
+                }
                 self.asked = Some(i);
                 return Ok(at.ask(i));
             }
@@ -139,7 +143,7 @@ impl Rule for Both {
             at.tell_unasked(i, Note::PassOver(at.now))?;
         }
         if !self.sides.iter().all(|side| side.satisfied) {
-            return Ok(Next::Say(Outcome::empty()));
+            return Ok(at.answer(Outcome::empty()));
         }
         // Start the next cycle at the reinforcer: the time schedules run from
         // it, not from the next step.
@@ -153,14 +157,10 @@ impl Rule for Both {
             at.say(i, Note::Activate(at.now, Some(0.0)));
         }
         at.tell_later()?;
-        let out = Outcome {
-            reinforced: true,
-            reinforcer: Some(Reinforcer::at(at.now)),
-            ..Outcome::default()
-        };
-        Ok(Next::Say(
-            out.with_meta("conjunctive", MetaValue::Bool(true)),
-        ))
+        let out = at.reinforce();
+        out.meta
+            .insert("conjunctive".to_string(), MetaValue::Bool(true));
+        Ok(Next::Said)
     }
 
     fn told(&mut self, note: Note, at: &mut At<'_>) {
@@ -218,6 +218,10 @@ impl Rule for Both {
             return None;
         }
         Some(missed)
+    }
+
+    fn is_silent(&self, _inside: &Inside<'_>) -> bool {
+        true
     }
 
     fn quiet(

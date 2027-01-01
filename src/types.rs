@@ -57,13 +57,26 @@ pub struct Reinforcer {
     pub label: String,
 }
 
+/// The label of a default reinforcer.
+const SR_PLUS: &str = "SR+";
+
 impl Reinforcer {
     /// Construct a default reinforcer (`magnitude = 1.0, label = "SR+"`).
     pub fn at(time: f64) -> Self {
         Self {
             time,
             magnitude: 1.0,
-            label: "SR+".into(),
+            label: SR_PLUS.into(),
+        }
+    }
+
+    /// Make this one [`Reinforcer::at`] `time`. A label that is right is
+    /// kept: a new one would be allocated.
+    pub(crate) fn set(&mut self, time: f64) {
+        if self.label == SR_PLUS {
+            (self.time, self.magnitude) = (time, 1.0);
+        } else {
+            *self = Self::at(time);
         }
     }
 }

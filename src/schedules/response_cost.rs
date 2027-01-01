@@ -115,7 +115,7 @@ schedule_by_table!(ResponseCost);
 impl Rule for Cost {
     fn step(&mut self, _place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
         if let Some(outcome) = said {
-            return Ok(Next::Say(outcome));
+            return Ok(at.answer(outcome));
         }
         // A step without a response costs nothing.
         if let (Some(balance), Some(_)) = (self.balance, at.response) {
@@ -123,11 +123,14 @@ impl Rule for Cost {
                 let out = Outcome::empty()
                     .with_meta("cost_insufficient", MetaValue::Bool(true))
                     .with_meta("unit", MetaValue::Str(self.unit.clone()));
-                return Ok(Next::Say(out));
+                return Ok(at.answer(out));
             }
             self.balance = Some(balance - self.amount);
         }
-        Ok(at.ask(0))
+        Ok(match at.step_simple(0, at.response.is_some())? {
+            true => Next::Said,
+            false => at.ask(0),
+        })
     }
 
     fn told(&mut self, note: Note, at: &mut At<'_>) {
@@ -153,6 +156,10 @@ impl Rule for Cost {
 
     fn missed(&mut self, _place: usize, missed: Missed) -> Option<Missed> {
         Some(missed)
+    }
+
+    fn is_silent(&self, inside: &Inside<'_>) -> bool {
+        inside.is_silent(0)
     }
 
     fn quiet(

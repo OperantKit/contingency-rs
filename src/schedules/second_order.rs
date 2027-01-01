@@ -109,19 +109,17 @@ impl Rule for Units {
                 at.say(1, Note::LastReinforcer(now, Some(0.0)));
                 at.tell_later()?;
             }
-            return Ok(Next::Say(
-                overall.with_meta("second_order", MetaValue::Bool(true)),
-            ));
+            return Ok(at.answer(overall.with_meta("second_order", MetaValue::Bool(true))));
         }
         if self.completed {
             let since = self.last_reinforcer.map(|t| now - t);
             at.say(1, Note::LastReinforcer(now, since));
             at.tell_later()?;
-            return Ok(Next::Say(
-                Outcome::empty().with_meta("unit_completed", MetaValue::Bool(true)),
-            ));
+            return Ok(
+                at.answer(Outcome::empty().with_meta("unit_completed", MetaValue::Bool(true)))
+            );
         }
-        Ok(Next::Say(Outcome::empty()))
+        Ok(at.answer(Outcome::empty()))
     }
 
     fn told(&mut self, note: Note, at: &mut At<'_>) {
@@ -162,6 +160,10 @@ impl Rule for Units {
         } else {
             missed
         })
+    }
+
+    fn is_silent(&self, _inside: &Inside<'_>) -> bool {
+        true
     }
 
     fn quiet(

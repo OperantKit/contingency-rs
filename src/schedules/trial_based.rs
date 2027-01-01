@@ -889,16 +889,16 @@ impl Matching {
     }
 
     /// The choice ended without a response.
-    fn score_timeout(&mut self, at: &At<'_>) -> Next {
+    fn score_timeout(&mut self, at: &mut At<'_>) -> Next {
         // A late step can carry a response, which comes after the trial.
         let has_schedule = at.has(1);
         if self.trial_types.is_none() && !has_schedule {
-            return Next::Say(self.phase_only_outcome());
+            return at.answer(self.phase_only_outcome());
         }
         self.pending_outcome_label = None;
         let meta = self.meta(Some("incorrect"));
         if self.is_probe_trial() || !has_schedule {
-            return Next::Say(Self::unreinforced(meta));
+            return at.answer(Self::unreinforced(meta));
         }
         match self.ask(1, meta, at) {
             Next::Ask(place, local, _) => Next::Ask(place, local, None),
@@ -906,7 +906,7 @@ impl Matching {
         }
     }
 
-    fn score_choice(&mut self, operandum: &str, at: &At<'_>) -> Next {
+    fn score_choice(&mut self, operandum: &str, at: &mut At<'_>) -> Next {
         let correct = operandum == self.correct_operandum;
         let label = if correct { "correct" } else { "incorrect" };
         self.enter_iti(at.now, label);
@@ -918,20 +918,21 @@ impl Matching {
             }
             if self.is_probe_trial() {
                 // Probe trials are scored but never consequated.
-                return Next::Say(Self::unreinforced(meta));
+                return at.answer(Self::unreinforced(meta));
             }
         }
         let place = usize::from(!correct);
         if at.has(place) {
             self.ask(place, meta, at)
         } else if correct {
-            Next::Say(Outcome {
+            let reinforcer = Some(Reinforcer::at(at.now));
+            at.answer(Outcome {
                 reinforced: true,
-                reinforcer: Some(Reinforcer::at(at.now)),
+                reinforcer,
                 meta,
             })
         } else {
-            Next::Say(Self::unreinforced(meta))
+            at.answer(Self::unreinforced(meta))
         }
     }
 
@@ -961,7 +962,7 @@ impl Rule for Matching {
     fn step(&mut self, _place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
         let asked = self.asked.take();
         if let (Some(asked), Some(sub)) = (asked, said) {
-            return Ok(Next::Say(self.answer(asked, sub)));
+            return Ok(at.answer(self.answer(asked, sub)));
         }
         // What is held back is for the time before this step.
         at.tell_waiting()?;
@@ -1023,7 +1024,7 @@ impl Rule for Matching {
         }
 
         let Some(operandum) = at.event().map(|event| event.operandum.clone()) else {
-            return Ok(Next::Say(self.phase_only_outcome()));
+            return Ok(at.answer(self.phase_only_outcome()));
         };
 
         match self.phase {
@@ -1036,7 +1037,7 @@ impl Rule for Matching {
             _ => {}
         }
 
-        Ok(Next::Say(self.phase_only_outcome()))
+        Ok(at.answer(self.phase_only_outcome()))
     }
 
     fn state(&self) -> BTreeMap<String, MetaValue> {
@@ -1421,7 +1422,7 @@ impl Discrimination {
         Next::Ask(place, local, response)
     }
 
-    fn score_response(&mut self, at: &At<'_>) -> Next {
+    fn score_response(&mut self, at: &mut At<'_>) -> Next {
         let is_go = self.current_is_go;
         let (label, place) = if is_go {
             ("correct", CORRECT_GO)
@@ -1437,9 +1438,10 @@ impl Discrimination {
         if at.has(place) {
             return self.ask(place, at.now, at.response, meta);
         }
-        Next::Say(Outcome {
+        let reinforcer = is_go.then(|| Reinforcer::at(at.now));
+        at.answer(Outcome {
             reinforced: is_go,
-            reinforcer: is_go.then(|| Reinforcer::at(at.now)),
+            reinforcer,
             meta,
         })
     }
@@ -1472,7 +1474,7 @@ impl Rule for Discrimination {
                 meta: asked.meta,
             };
             if let CORRECT_GO | FALSE_ALARM = asked.place {
-                return Ok(Next::Say(out));
+                return Ok(at.answer(out));
             }
             // The trial ended without a response, and the step goes on.
             self.resolution = Some(out);
@@ -1541,14 +1543,14 @@ impl Rule for Discrimination {
                     out.meta.insert("phase".into(), MetaValue::Str(phase));
                 }
                 self.pending_outcome_label = None;
-                return Ok(Next::Say(out));
+                return Ok(at.answer(out));
             }
         }
 
         if at.response.is_some() && matches!(self.phase, GngPhase::Go | GngPhase::NoGo) {
             return Ok(self.score_response(at));
         }
-        Ok(Next::Say(self.phase_only_outcome()))
+        Ok(at.answer(self.phase_only_outcome()))
     }
 
     fn state(&self) -> BTreeMap<String, MetaValue> {

@@ -1026,7 +1026,7 @@ impl Alternation {
                 if let Some(index) = index {
                     out = out.with_meta(COMPONENT, self.name(index));
                 }
-                return Ok(Next::Say(out));
+                return Ok(at.answer(out));
             }
             let clock = self.clock(now);
             if !self.change_by_time(at, clock) {
@@ -1188,7 +1188,7 @@ impl Rule for Alternation {
         at.tell_waiting()?;
         match said {
             None => self.begin_step(at),
-            Some(inner) => self.end_step(inner, at).map(Next::Say),
+            Some(inner) => self.end_step(inner, at).map(|out| at.answer(out)),
         }
     }
 
@@ -1502,7 +1502,7 @@ impl Rule for Links {
             inner = inner.with_meta("chain_transition", MetaValue::Bool(true));
         }
         at.tell()?;
-        Ok(Next::Say(inner.with_meta(COMPONENT, self.name())))
+        Ok(at.answer(inner.with_meta(COMPONENT, self.name())))
     }
 
     fn asks_inside(&self, note: Note) -> bool {

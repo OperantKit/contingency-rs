@@ -101,35 +101,45 @@ impl Timeout {
     }
 }
 
+impl Window {
+    /// A timeout starts at the reinforcer.
+    fn hear(&mut self, now: f64, outcome: &mut Outcome) {
+        if outcome.reinforced {
+            self.timeout_ends = Some(now + self.duration);
+            let started = MetaValue::Bool(true);
+            outcome.meta.insert("timeout_started".to_string(), started);
+        }
+    }
+}
+
 schedule_by_table!(Timeout);
 
 impl Rule for Window {
     fn step(&mut self, _place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
         let now = at.now;
-        let Some(outcome) = said else {
-            // Clear the timeout if the clock has advanced past its end.
-            if self.timeout_ends.is_some_and(|ends| now + TIME_TOL >= ends) {
-                self.timeout_ends = None;
-            }
-            if self.timeout_ends.is_none() {
-                return Ok(at.ask(0));
-            }
-            // Still in timeout: optionally extend on response, never step
-            // inner.
+        if let Some(mut outcome) = said {
+            self.hear(now, &mut outcome);
+            return Ok(at.answer(outcome));
+        }
+        // Clear the timeout if the clock has advanced past its end.
+        if self.timeout_ends.is_some_and(|ends| now + TIME_TOL >= ends) {
+            self.timeout_ends = None;
+        }
+        // Still in timeout: optionally extend on response, never step
+        // inner.
+        if self.timeout_ends.is_some() {
             if at.response.is_some() && self.reset_on_response {
                 self.timeout_ends = Some(now + self.duration);
             }
-            return Ok(Next::Say(
-                Outcome::empty().with_meta("timeout_active", MetaValue::Bool(true)),
-            ));
-        };
-        if !outcome.reinforced {
-            return Ok(Next::Say(outcome));
+            return Ok(
+                at.answer(Outcome::empty().with_meta("timeout_active", MetaValue::Bool(true)))
+            );
         }
-        self.timeout_ends = Some(now + self.duration);
-        Ok(Next::Say(
-            outcome.with_meta("timeout_started", MetaValue::Bool(true)),
-        ))
+        if !at.step_simple(0, at.response.is_some())? {
+            return Ok(at.ask(0));
+        }
+        self.hear(now, at.said());
+        Ok(Next::Said)
     }
 
     fn told(&mut self, note: Note, at: &mut At<'_>) {

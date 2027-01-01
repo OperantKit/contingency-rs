@@ -44,7 +44,7 @@ use crate::constants::{MAX_TRIALS_PER_STEP, TIME_TOL};
 use crate::helpers::checks::{check_event, check_time};
 use crate::schedule::{Schedule, Wake};
 use crate::schedules::second_order::UNIT_COMPLETION_OPERANDUM;
-use crate::types::{MetaValue, Outcome, ResponseEvent};
+use crate::types::{MetaValue, Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
 
 /// So many operanda are counted apart. A response on any other is never
@@ -157,7 +157,9 @@ pub(crate) enum Next {
     /// Step the schedule in this place at this time, and enter the rule
     /// again with its answer.
     Ask(usize, f64, Option<Response>),
-    Say(Outcome),
+    /// The answer is in [`At::said`]. An outcome is large, and there it is
+    /// not moved from hand to hand.
+    Said,
 }
 
 /// The `meta` of a step at which nothing happens. An outer schedule writes
@@ -219,6 +221,11 @@ pub(crate) trait Rule: Send + Any {
         false
     }
 
+    /// Whether [`Rule::quiet`] never writes anything, here or inside.
+    fn is_silent(&self, _inside: &Inside<'_>) -> bool {
+        false
+    }
+
     /// Whether what is left of the last reinforcer goes on after a restart.
     fn keeps_reinforcer(&self) -> bool {
         false
@@ -230,6 +237,12 @@ pub(crate) trait Rule: Send + Any {
     fn wake(&self, now: f64, inside: &Inside<'_>) -> Wake;
 
     fn takes(&self, inside: &Inside<'_>) -> Takes;
+
+    /// Both of the above, which are asked for together at every visit: one
+    /// virtual call does for two.
+    fn look(&self, now: f64, inside: &Inside<'_>) -> (Wake, Takes) {
+        (self.wake(now, inside), self.takes(inside))
+    }
 
     /// The part of the steps left out that the schedule in `place` would
     /// have been asked for.
@@ -280,6 +293,10 @@ impl Inside<'_> {
         self.places.len()
     }
 
+    pub(crate) fn is_silent(&self, place: usize) -> bool {
+        self.row(place).silent
+    }
+
     pub(crate) fn wake(&self, place: usize) -> Wake {
         self.row(place).wake
     }
@@ -311,10 +328,22 @@ struct Row {
     wake: Wake,
     takes: Takes,
     needs_no_response: bool,
+    /// [`Rule::is_silent`].
+    silent: bool,
     waiting: Option<Waiting>,
     /// The time of the last note, if that was [`Note::Leave`] and nothing has
     /// happened since. A restart takes leave at every level on its way in.
     left: Option<f64>,
+}
+
+impl Row {
+    /// The end of what the rule was taken out for.
+    #[inline]
+    fn put_back(&mut self, rule: Box<dyn Rule>) {
+        if let Kind::Compound(place) = &mut self.kind {
+            *place = Some(rule);
+        }
+    }
 }
 
 /// Notes held back until the end of the step. They begin with a restart, and
@@ -470,6 +499,18 @@ enum Work {
     Look(u32),
 }
 
+/// What the schedule itself says while it sleeps. Nothing of it changes until
+/// it wakes, and a copy takes less time than writing it again.
+#[derive(Default)]
+struct Asleep {
+    /// The operandum of the last response left out, or `None` at a step
+    /// without one. The component of a concurrent schedule depends on it.
+    on: Option<Counted>,
+    /// So many steps like that in a row: it is kept from the second on.
+    steps: u8,
+    meta: BTreeMap<String, MetaValue>,
+}
+
 /// A schedule and everything inside it.
 pub struct Table {
     /// What is inside a row stands before it; the last row is the schedule
@@ -481,11 +522,14 @@ pub struct Table {
     stepped: bool,
     /// [`Rule::keeps_reinforcer`] of any of them.
     keeps_reinforcer: bool,
+    asleep: Asleep,
     given: ResponseEvent,
     number: Counted,
     unit: ResponseEvent,
     frames: Vec<Frame>,
     work: Vec<Work>,
+    /// Empty lists for [`At::say`], to use again.
+    says: Vec<Vec<(usize, Note)>>,
     waiting: Vec<u32>,
     /// Rows inside that hold notes back while others are told. What is around
     /// a row stands after it, so the largest goes first.
@@ -541,6 +585,7 @@ impl Table {
             wake: Wake::EVERY,
             takes: Takes::ALL,
             needs_no_response: false,
+            silent: false,
             waiting: None,
             left: None,
         });
@@ -556,11 +601,13 @@ impl Table {
             last_now: None,
             stepped: false,
             keeps_reinforcer: false,
+            asleep: Asleep::default(),
             given: ResponseEvent::on("", 0.0),
             number: Counted::UNKNOWN,
             unit: ResponseEvent::on(UNIT_COMPLETION_OPERANDUM, 0.0),
             frames: Vec::new(),
             work: Vec::new(),
+            says: Vec::new(),
             waiting: Vec::new(),
             held: BinaryHeap::new(),
             told: Vec::new(),
@@ -580,6 +627,7 @@ impl Table {
             missed: Missed::default(),
             wake: Wake::EVERY,
             takes: Takes::ALL,
+            silent: true,
             waiting: None,
             left: None,
         });
@@ -687,6 +735,7 @@ impl Table {
     // -----------------------------------------------------------------
 
     fn look_at_root(&mut self) {
+        self.asleep.steps = 0;
         let root = self.root();
         let row = &self.rows[root as usize];
         if let Kind::Compound(Some(rule)) = &row.kind {
@@ -694,8 +743,10 @@ impl Table {
             let inside = self.inside(root);
             let needs = rule.needs_no_response(&inside);
             let keeps = rule.keeps_reinforcer();
+            let silent = rule.is_silent(&inside);
             self.keeps_reinforcer |= keeps;
-            self.rows[root as usize].needs_no_response = needs;
+            let row = &mut self.rows[root as usize];
+            (row.needs_no_response, row.silent) = (needs, silent);
         }
         self.look(root);
     }
@@ -711,15 +762,8 @@ impl Table {
     fn look(&mut self, id: u32) {
         let row = &self.rows[id as usize];
         let (wake, takes) = match &row.kind {
-            Kind::Simple(schedule) => {
-                let wake = schedule.wake();
-                let time = early(wake.time);
-                (Wake { time, ..wake }, Takes::ALL)
-            }
-            Kind::Compound(Some(rule)) => {
-                let inside = self.inside(id);
-                (rule.wake(row.missed.last, &inside), rule.takes(&inside))
-            }
+            Kind::Simple(schedule) => (wake_of(schedule.as_ref()), Takes::ALL),
+            Kind::Compound(Some(rule)) => rule.look(row.missed.last, &self.inside(id)),
             // It is entered again, and looks when it has finished.
             Kind::Compound(None) => return,
         };
@@ -728,6 +772,7 @@ impl Table {
     }
 
     /// Whether nothing can happen in `id` at a step.
+    #[inline]
     fn sleeps(&self, id: u32, now: f64, response: Option<Response>) -> bool {
         #[cfg(test)]
         if self.every {
@@ -744,6 +789,7 @@ impl Table {
     }
 
     /// Leave a step of `id` out.
+    #[inline]
     fn leave_out(&mut self, id: u32, now: f64, response: bool) {
         let row = &mut self.rows[id as usize];
         row.missed.any = true;
@@ -761,11 +807,15 @@ impl Table {
     }
 
     /// Hand the steps left out at `id` on by one level.
+    #[inline]
     fn settle(&mut self, id: u32) {
-        let missed = self.rows[id as usize].missed;
-        if !missed.any {
-            return;
+        if self.rows[id as usize].missed.any {
+            self.settle_missed(id);
         }
+    }
+
+    fn settle_missed(&mut self, id: u32) {
+        let missed = self.rows[id as usize].missed;
         let row = &mut self.rows[id as usize];
         row.missed = Missed::default().at(missed.last);
         row.left = None;
@@ -1030,15 +1080,16 @@ impl Table {
             row: id,
             now: f64::NAN,
             response: None,
+            said: None,
             say: Vec::new(),
         };
         let again = left > 0 && rule.catch_up(note, &mut at);
         if !again {
             rule.told(note, &mut at);
         }
-        let say = at.say;
+        let mut say = at.say;
         let row = &mut self.rows[id as usize];
-        row.kind = Kind::Compound(Some(rule));
+        row.put_back(rule);
         if again {
             self.work.push(Work::CatchUp(id, note, left - 1));
         } else {
@@ -1055,20 +1106,28 @@ impl Table {
             }
             self.work.push(Work::Look(id));
         }
-        for (place, note) in say.into_iter().rev() {
+        for (place, note) in say.drain(..).rev() {
             let child = self.rows[id as usize].inside[place];
             if child != NOBODY {
                 self.work.push(Work::Tell(child, note));
             }
         }
+        if say.capacity() > 0 {
+            self.says.push(say);
+        }
         Ok(())
     }
 
     /// Tell the notes held back, to the outermost first.
+    #[inline]
     fn tell_waiting(&mut self) -> Result<()> {
         if self.waiting.is_empty() {
             return Ok(());
         }
+        self.tell_all_waiting()
+    }
+
+    fn tell_all_waiting(&mut self) -> Result<()> {
         let mut told = Ok(());
         while let Some(id) = self.waiting.pop() {
             let Some(waiting) = self.rows[id as usize].waiting.take() else {
@@ -1099,76 +1158,174 @@ impl Table {
         now: f64,
         event: Option<&ResponseEvent>,
     ) -> Result<Option<Outcome>> {
+        let last_now = self.last_now;
+        if self.sleeps_through(now, event)? {
+            return Ok(None);
+        }
+        self.wake_up(now, event.is_some(), last_now).map(Some)
+    }
+
+    /// Begin a step. Returns whether nothing happens at it, and then it is
+    /// over.
+    #[inline(always)]
+    fn sleeps_through(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<bool> {
         check_time(now, self.last_now)?;
         check_event(now, event)?;
-        let last_now = self.last_now.replace(now);
+        self.last_now = Some(now);
         self.stepped = true;
         if let Some(event) = event {
-            if self.number == Counted::UNKNOWN || self.given.operandum != event.operandum {
+            if self.number == Counted::UNKNOWN
+                || !same_name(&self.given.operandum, &event.operandum)
+            {
                 self.number = self.number(&event.operandum);
                 self.given.operandum.clone_from(&event.operandum);
             }
         }
-        let response = event.map(|_| Response::Given);
         let root = self.root();
-        if self.sleeps(root, now, response) {
+        let asleep = self.sleeps(root, now, event.map(|_| Response::Given));
+        if asleep {
             self.leave_out(root, now, event.is_some());
-            return Ok(None);
         }
-        let said = self.run(root, now, response);
-        if said.is_err() {
+        Ok(asleep)
+    }
+
+    /// The rest of a step at which something can happen.
+    #[inline(never)]
+    fn wake_up(&mut self, now: f64, responds: bool, last_now: Option<f64>) -> Result<Outcome> {
+        self.asleep.steps = 0;
+        // The answer is written where the caller takes it: an outcome is large,
+        // and none of the calls below moves it.
+        let mut answer = Ok(Outcome::empty());
+        if let Ok(said) = &mut answer {
+            let response = responds.then_some(Response::Given);
+            let mut ran = self.run(self.root(), now, response, said);
+            if ran.is_err() || !self.waiting.is_empty() {
+                ran = self.end_step(ran, last_now);
+            }
+            self.done.clear();
+            if let Err(error) = ran {
+                answer = Err(error);
+            }
+        }
+        answer
+    }
+
+    /// The end of a step that failed or that held notes back.
+    #[inline(never)]
+    fn end_step(&mut self, ran: Result<()>, last_now: Option<f64>) -> Result<()> {
+        if ran.is_err() {
             // The step can be tried again.
             self.last_now = last_now;
+            let root = self.root();
+            self.rows[root as usize].wake = Wake::EVERY;
             while let Some(frame) = self.frames.pop() {
                 self.rows[frame.row as usize].wake = Wake::EVERY;
             }
         }
         let told = self.tell_waiting();
-        self.done.clear();
-        let said = said?;
-        told?;
-        Ok(Some(said))
+        ran.and(told)
     }
 
-    fn run(&mut self, root: u32, now: f64, response: Option<Response>) -> Result<Outcome> {
-        self.enter(root, now, response);
-        let mut said = None;
+    /// The answer is put in `said`.
+    #[inline]
+    fn run(
+        &mut self,
+        root: u32,
+        now: f64,
+        response: Option<Response>,
+        said: &mut Outcome,
+    ) -> Result<()> {
+        self.begin(root, now);
+        // Most rules answer at once, and then no frame is needed.
+        let Next::Ask(place, asked_at, asks) = self.go_on(root, 0, now, response, None, said)?
+        else {
+            self.look(root);
+            self.done.push(root);
+            return Ok(());
+        };
+        self.frames.push(Frame {
+            row: root,
+            entered: 1,
+            now,
+            response,
+            asked: place,
+        });
+        self.run_frames(place, asked_at, asks, said)
+    }
+
+    /// The rest of a step after the rule in the only frame has asked.
+    #[inline(never)]
+    fn run_frames(
+        &mut self,
+        place: usize,
+        now: f64,
+        response: Option<Response>,
+        said: &mut Outcome,
+    ) -> Result<()> {
+        let mut answered = self.ask(self.root(), place, now, response, said)?;
         while let Some(frame) = self.frames.last_mut() {
             let (id, now, response) = (frame.row, frame.now, frame.response);
             let entered = frame.entered;
             frame.entered += 1;
-            if let Some(said) = &said {
-                let (asked, said): (usize, &Outcome) = (frame.asked, said);
+            let heard = if answered {
+                let asked = frame.asked;
                 self.rows[id as usize].unused[asked] = said.reinforced;
-            }
-            match self.go_on(id, entered, now, response, said.take())? {
-                Next::Say(out) => {
-                    self.frames.pop();
-                    self.look(id);
-                    self.done.push(id);
-                    said = Some(out);
-                }
+                Some(core::mem::take(said))
+            } else {
+                None
+            };
+            match self.go_on(id, entered, now, response, heard, said)? {
                 Next::Ask(place, now, response) => {
                     if let Some(frame) = self.frames.last_mut() {
                         frame.asked = place;
                     }
-                    let child = self.rows[id as usize].inside[place];
-                    if self.sleeps(child, now, response) {
-                        said = Some(self.quiet(child, now, response));
-                        self.leave_out(child, now, response.is_some());
-                    } else if let Kind::Simple(_) = self.rows[child as usize].kind {
-                        said = Some(self.step_simple(child, now, response)?);
-                    } else {
-                        self.enter(child, now, response);
-                    }
+                    answered = self.ask(id, place, now, response, said)?;
+                }
+                Next::Said => {
+                    self.frames.pop();
+                    self.look(id);
+                    self.done.push(id);
+                    answered = true;
                 }
             }
         }
-        Ok(said.expect("the last rule has answered"))
+        Ok(())
     }
 
-    /// A step of a schedule with nothing inside, without a frame.
-    fn step_simple(&mut self, id: u32, now: f64, response: Option<Response>) -> Result<Outcome> {
+    /// Ask the schedule in `place` of `id`. Returns whether its answer is in
+    /// `said` already; if not, it was entered.
+    fn ask(
+        &mut self,
+        id: u32,
+        place: usize,
+        now: f64,
+        response: Option<Response>,
+        said: &mut Outcome,
+    ) -> Result<bool> {
+        let child = self.rows[id as usize].inside[place];
+        if self.sleeps(child, now, response) {
+            *said = self.quiet(child, now, response);
+            self.leave_out(child, now, response.is_some());
+            return Ok(true);
+        }
+        if let Kind::Simple(_) = self.rows[child as usize].kind {
+            self.step_simple(child, now, response, said)?;
+            return Ok(true);
+        }
+        self.enter(child, now, response);
+        Ok(false)
+    }
+
+    /// A step of a schedule with nothing inside, without a frame. The answer
+    /// is put in `said`.
+    #[inline(always)]
+    fn step_simple(
+        &mut self,
+        id: u32,
+        now: f64,
+        response: Option<Response>,
+        said: &mut Outcome,
+    ) -> Result<()> {
         self.settle(id);
         let row = &mut self.rows[id as usize];
         row.missed.last = now;
@@ -1187,16 +1344,25 @@ impl Table {
             event.time = now;
             &*event
         });
-        let out = schedule.step(now, event)?;
-        self.look(id);
-        Ok(out)
+        let mut answer = schedule.step(now, event);
+        let Ok(out) = &mut answer else {
+            return answer.map(|_| ());
+        };
+        core::mem::swap(said, out);
+        (row.wake, row.takes) = (wake_of(schedule.as_ref()), Takes::ALL);
+        Ok(())
     }
 
-    fn enter(&mut self, id: u32, now: f64, response: Option<Response>) {
+    #[inline]
+    fn begin(&mut self, id: u32, now: f64) {
         self.settle(id);
         let row = &mut self.rows[id as usize];
         row.missed.last = now;
         row.left = None;
+    }
+
+    fn enter(&mut self, id: u32, now: f64, response: Option<Response>) {
+        self.begin(id, now);
         self.frames.push(Frame {
             row: id,
             entered: 0,
@@ -1215,16 +1381,18 @@ impl Table {
         Some(event)
     }
 
+    #[inline(always)]
     fn go_on(
         &mut self,
         id: u32,
         entered: usize,
         now: f64,
         response: Option<Response>,
-        said: Option<Outcome>,
+        heard: Option<Outcome>,
+        said: &mut Outcome,
     ) -> Result<Next> {
         let rule = match &mut self.rows[id as usize].kind {
-            Kind::Simple(_) => return self.step_simple(id, now, response).map(Next::Say),
+            Kind::Simple(_) => unreachable!("a simple schedule is stepped without a frame"),
             Kind::Compound(rule) => rule.take(),
         };
         let mut rule = rule.expect("a rule is entered once at a time");
@@ -1233,15 +1401,51 @@ impl Table {
             row: id,
             now,
             response,
+            said: Some(said),
             say: Vec::new(),
         };
-        let next = rule.step(entered, said, &mut at);
-        self.rows[id as usize].kind = Kind::Compound(Some(rule));
+        let next = rule.step(entered, heard, &mut at);
+        let mut say = at.say;
+        if say.capacity() > 0 {
+            say.clear();
+            self.says.push(say);
+        }
+        self.rows[id as usize].put_back(rule);
         next
+    }
+
+    /// What the schedule itself says at a step that was left out.
+    #[inline]
+    fn say_asleep(&mut self, now: f64, responds: bool) -> Outcome {
+        let root = self.root();
+        if self.rows[root as usize].silent {
+            return Outcome::empty();
+        }
+        let on = responds.then_some(self.number);
+        if self.asleep.on != on {
+            self.asleep.steps = 0;
+            self.asleep.on = on;
+        }
+        if self.asleep.steps < 2 {
+            self.asleep.steps += 1;
+            let out = self.quiet(root, now, on.map(|_| Response::Given));
+            if self.asleep.steps == 2 {
+                self.asleep.meta.clone_from(&out.meta);
+            }
+            return out;
+        }
+        Outcome {
+            reinforced: false,
+            reinforcer: None,
+            meta: self.asleep.meta.clone(),
+        }
     }
 
     /// What `id` says when nothing happens.
     fn quiet(&self, mut id: u32, mut now: f64, response: Option<Response>) -> Outcome {
+        if self.rows[id as usize].silent {
+            return Outcome::empty();
+        }
         let operandum = response.map(|response| match response {
             Response::Given => self.given.operandum.as_str(),
             Response::Unit => self.unit.operandum.as_str(),
@@ -1254,8 +1458,9 @@ impl Table {
             (id, now) = (self.rows[id as usize].inside[place], time);
         }
         Outcome {
+            reinforced: false,
+            reinforcer: None,
             meta: labels.0,
-            ..Outcome::empty()
         }
     }
 
@@ -1264,16 +1469,18 @@ impl Table {
     // -----------------------------------------------------------------
 
     pub(crate) fn step(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
-        Ok(match self.advance(now, event)? {
-            Some(out) => out,
-            None => self.quiet(self.root(), now, event.map(|_| Response::Given)),
-        })
+        let last_now = self.last_now;
+        if self.sleeps_through(now, event)? {
+            return Ok(self.say_asleep(now, event.is_some()));
+        }
+        self.wake_up(now, event.is_some(), last_now)
     }
 
     pub(crate) fn note(&mut self, note: Note) -> Result<()> {
         if let Note::Reset | Note::Restart { .. } = note {
             self.last_now = None;
         }
+        self.asleep.steps = 0;
         self.tell(self.root(), note)
     }
 
@@ -1303,6 +1510,32 @@ impl Table {
     pub(crate) fn take(&mut self) -> Self {
         core::mem::replace(self, Self::empty())
     }
+}
+
+/// When a simple schedule has to be entered.
+#[inline]
+fn wake_of(schedule: &dyn Schedule) -> Wake {
+    let wake = schedule.wake();
+    Wake {
+        time: early(wake.time),
+        ..wake
+    }
+}
+
+/// `a == b` for names of operanda. Most are a few bytes long, which two loads
+/// compare in less time than a call takes.
+#[inline]
+fn same_name(a: &str, b: &str) -> bool {
+    fn ends<const N: usize>(name: &str) -> Option<(&[u8; N], &[u8; N])> {
+        let name = name.as_bytes();
+        Some((name.first_chunk()?, name.last_chunk()?))
+    }
+    a.len() == b.len()
+        && match a.len() {
+            4..=8 => ends::<4>(a) == ends::<4>(b),
+            9..=16 => ends::<8>(a) == ends::<8>(b),
+            _ => a == b,
+        }
 }
 
 /// A little before `time`: what the arithmetic of the clocks can lose.
@@ -1338,6 +1571,8 @@ pub(crate) struct At<'t> {
     /// The time of the step.
     pub(crate) now: f64,
     pub(crate) response: Option<Response>,
+    /// [`At::said`]; `None` while a note is taken.
+    said: Option<&'t mut Outcome>,
     say: Vec<(usize, Note)>,
 }
 
@@ -1404,22 +1639,56 @@ impl At<'_> {
         asleep
     }
 
-    /// What the schedule in `place` says of this step, if it is a simple one:
-    /// those need not be asked through the table.
-    pub(crate) fn step_simple(&mut self, place: usize, responds: bool) -> Result<Option<Outcome>> {
+    /// Step the schedule in `place` at once if it is a simple one: those need
+    /// not be asked through the table. Returns whether it is, and then
+    /// [`At::said`] is its answer.
+    #[inline]
+    pub(crate) fn step_simple(&mut self, place: usize, responds: bool) -> Result<bool> {
         let child = self.child(place);
         let Kind::Simple(_) = self.table.rows[child as usize].kind else {
-            return Ok(None);
+            return Ok(false);
         };
         let response = self.response.filter(|_| responds);
         if self.table.sleeps(child, self.now, response) {
             self.table.leave_out(child, self.now, responds);
             self.row().unused[place] = false;
-            return Ok(Some(Outcome::empty()));
+            *self.said() = Outcome::empty();
+            return Ok(true);
         }
-        let out = self.table.step_simple(child, self.now, response)?;
-        self.row().unused[place] = out.reinforced;
-        Ok(Some(out))
+        let said = self.said.as_deref_mut().expect("a step has an answer");
+        self.table.step_simple(child, self.now, response, said)?;
+        let reinforced = said.reinforced;
+        self.row().unused[place] = reinforced;
+        Ok(true)
+    }
+
+    /// Answer with `out`.
+    #[inline]
+    pub(crate) fn answer(&mut self, out: Outcome) -> Next {
+        *self.said() = out;
+        Next::Said
+    }
+
+    /// What the rule answers with: at first the answer to the last
+    /// [`At::step_simple`].
+    #[inline]
+    pub(crate) fn said(&mut self) -> &mut Outcome {
+        self.said.as_deref_mut().expect("a step has an answer")
+    }
+
+    /// Make [`At::said`] a reinforcer of this step with no labels.
+    pub(crate) fn reinforce(&mut self) -> &mut Outcome {
+        let now = self.now;
+        let said = self.said();
+        said.reinforced = true;
+        match &mut said.reinforcer {
+            Some(reinforcer) => reinforcer.set(now),
+            none => *none = Some(Reinforcer::at(now)),
+        }
+        if !said.meta.is_empty() {
+            said.meta = BTreeMap::new();
+        }
+        said
     }
 
     /// Whether time alone does nothing to the schedule in `place` at the
@@ -1439,6 +1708,9 @@ impl At<'_> {
     /// Queue a note for the schedule in `place`. In a step it goes out with
     /// [`At::tell`] or [`At::tell_later`].
     pub(crate) fn say(&mut self, place: usize, note: Note) {
+        if self.say.capacity() == 0 {
+            self.say = self.table.says.pop().unwrap_or_default();
+        }
         self.say.push((place, note));
     }
 
@@ -1503,11 +1775,13 @@ impl At<'_> {
             return Ok(());
         }
         self.table.tell_waiting()?;
-        for (place, note) in core::mem::take(&mut self.say) {
+        for i in 0..self.say.len() {
+            let (place, note) = self.say[i];
             if self.has(place) {
                 self.table.tell(self.child(place), note)?;
             }
         }
+        self.say.clear();
         Ok(())
     }
 
@@ -1520,7 +1794,8 @@ impl At<'_> {
     /// Tell the queued notes at the end of the step, or before anything
     /// else is told or asked of these schedules.
     pub(crate) fn tell_later(&mut self) -> Result<()> {
-        for (place, note) in core::mem::take(&mut self.say) {
+        for i in 0..self.say.len() {
+            let (place, note) = self.say[i];
             let child = self.child(place);
             let waits = self.table.rows[child as usize].waiting.is_some();
             if matches!(note, Note::Restart { .. }) && !waits {
@@ -1530,6 +1805,7 @@ impl At<'_> {
                 self.table.tell(child, note)?;
             }
         }
+        self.say.clear();
         Ok(())
     }
 
@@ -1733,6 +2009,39 @@ mod tests {
         crate::from_spec(spec).ok()?.take_table()
     }
 
+    /// What a schedule says while it sleeps is written once and then copied.
+    /// The copy says the same as a table that takes every step.
+    #[test]
+    fn what_is_said_asleep_is_kept_only_while_it_holds() {
+        let mut rng = PyRandom::from_seed(21);
+        let (mut copied, mut labelled) = (0, 0);
+        for case in 0..1_500 {
+            let spec = spec(&mut rng, 1 + case % 3);
+            let (Some(mut some), Some(mut all)) = (table(&spec), table(&spec)) else {
+                continue;
+            };
+            all.every = true;
+            let mut t = 0.0;
+            for step in 0..200 {
+                t += [0.0, 0.01, 0.02, 0.05][pick(&mut rng, 4)];
+                // Long runs on one operandum, and then another or none.
+                let event = match (step / 9) % 4 {
+                    0 => None,
+                    n => Some(ResponseEvent::on(["", "a", "b", "c"][n], t)),
+                };
+                let kept = some.asleep.steps == 2;
+                let got = some.step(t, event.as_ref());
+                assert_eq!(got, all.step(t, event.as_ref()), "{step} at {t} of {spec}");
+                let Ok(out) = got else { break };
+                if kept && some.asleep.steps == 2 && !out.meta.is_empty() {
+                    copied += 1;
+                }
+                labelled += usize::from(!out.meta.is_empty());
+            }
+        }
+        assert!(copied > 10_000, "{copied} of {labelled}");
+    }
+
     /// Leaving out the steps at which nothing can happen changes nothing: a
     /// table in which every row takes every step says the same.
     #[test]
@@ -1857,6 +2166,20 @@ mod tests {
                     let want = all.step(t, event.as_ref());
                     assert_eq!(some.step(t, event.as_ref()), want, "{t} of {spec}");
                 }
+            }
+        }
+    }
+
+    #[test]
+    fn names_are_the_same_only_if_every_byte_is() {
+        for len in 0..40 {
+            let name = "x".repeat(len);
+            assert!(same_name(&name, &"x".repeat(len)));
+            assert!(!same_name(&name, &"x".repeat(len + 1)));
+            for at in 0..len {
+                let mut other = name.clone();
+                other.replace_range(at..=at, "y");
+                assert!(!same_name(&name, &other), "{at} of {len}");
             }
         }
     }

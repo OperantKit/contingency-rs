@@ -860,7 +860,8 @@ impl Rule for Choice {
             if !responds && at.pass_asleep(place) {
                 continue;
             }
-            if let Some(out) = at.step_simple(place, responds)? {
+            if at.step_simple(place, responds)? {
+                let out = core::mem::take(at.said());
                 self.take(place, out);
                 continue;
             }
@@ -868,7 +869,7 @@ impl Rule for Choice {
             return Ok(Next::Ask(place, now, response.filter(|_| responds)));
         }
         if self.nothing_happened() {
-            return Ok(Next::Say(Outcome::empty()));
+            return Ok(at.answer(Outcome::empty()));
         }
         let outcome = self.settle(now);
         let punisher_alone = outcome.meta.get("base_fired") == Some(&MetaValue::Bool(false));
@@ -890,7 +891,7 @@ impl Rule for Choice {
             }
         }
         at.tell()?;
-        Ok(Next::Say(outcome))
+        Ok(at.answer(outcome))
     }
 
     fn told(&mut self, note: Note, at: &mut At<'_>) {
@@ -963,6 +964,10 @@ impl Rule for Choice {
         };
         let number = component.and_then(|i| self.keys.get_index(i)).map(|k| *k.1);
         Some(missed.only(number))
+    }
+
+    fn is_silent(&self, inside: &Inside<'_>) -> bool {
+        (0..self.keys.len()).all(|i| inside.is_silent(i))
     }
 
     fn quiet(

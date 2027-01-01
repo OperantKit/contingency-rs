@@ -45,8 +45,35 @@ struct Probed {
     probe_duration: f64,
     first_probe_at: f64,
     anchor: Option<f64>,
+    /// The component in force at the last step, for as long as it stays so.
+    spell: Spell,
     /// Of the base and of the probe.
     own: OwnReinforcers,
+}
+
+/// From `from` until `to` one component is in force. `to` is a little before
+/// the change, so that no rounding error matters until then.
+#[derive(Clone, Copy)]
+struct Spell {
+    from: f64,
+    to: f64,
+    in_probe: bool,
+    /// [`Probed::next_change`], for [`Rule::wake`].
+    change: f64,
+}
+
+impl Spell {
+    /// Nothing is known.
+    const NONE: Self = Self {
+        from: f64::INFINITY,
+        to: f64::NEG_INFINITY,
+        in_probe: false,
+        change: f64::NEG_INFINITY,
+    };
+
+    fn has(&self, now: f64) -> bool {
+        self.from <= now && now < self.to
+    }
 }
 
 impl core::fmt::Debug for Interpolate {
@@ -104,6 +131,7 @@ impl Interpolate {
             probe_duration,
             first_probe_at: first,
             anchor: None,
+            spell: Spell::NONE,
             own: OwnReinforcers::new(2),
         };
         Ok(Self {
@@ -159,28 +187,57 @@ impl Probed {
     }
 }
 
+impl Probed {
+    /// [`Probed::in_probe_window`], from what the last step has found if it
+    /// still holds.
+    fn in_probe(&mut self, anchor: f64, now: f64) -> bool {
+        if self.spell.has(now) {
+            return self.spell.in_probe;
+        }
+        let in_probe = self.in_probe_window(anchor, now);
+        let change = self.next_change(anchor, now);
+        let margin = 8.0 * TIME_TOL + 1e-12 * (now.abs() + change.abs() + anchor.abs());
+        self.spell = Spell {
+            from: now,
+            to: change - margin,
+            in_probe,
+            change,
+        };
+        in_probe
+    }
+}
+
 schedule_by_table!(Interpolate);
 
 impl Rule for Probed {
     fn step(&mut self, _place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
         let anchor = *self.anchor.get_or_insert(at.now);
-        let in_probe = self.in_probe_window(anchor, at.now);
+        let in_probe = self.in_probe(anchor, at.now);
         let place = usize::from(in_probe);
-        let Some(inner) = said else {
-            return Ok(at.ask(place));
+        let now = at.now;
+        let mut hear = |inner: &mut Outcome| {
+            if inner.reinforced {
+                self.own.deliver(place, now);
+            }
+            let in_probe = MetaValue::Bool(in_probe);
+            inner.meta.insert("in_probe".to_string(), in_probe);
         };
-        if inner.reinforced {
-            self.own.deliver(place, at.now);
+        if let Some(mut inner) = said {
+            hear(&mut inner);
+            return Ok(at.answer(inner));
         }
-        Ok(Next::Say(
-            inner.with_meta("in_probe", MetaValue::Bool(in_probe)),
-        ))
+        if !at.step_simple(place, at.response.is_some())? {
+            return Ok(at.ask(place));
+        }
+        hear(at.said());
+        Ok(Next::Said)
     }
 
     fn told(&mut self, note: Note, at: &mut At<'_>) {
         match note {
             Note::Reset | Note::Restart { .. } => {
                 self.anchor = None;
+                self.spell = Spell::NONE;
                 self.own.clear();
                 at.pass_on(note);
             }
@@ -213,6 +270,13 @@ impl Rule for Probed {
         let Some(anchor) = self.anchor else {
             return Wake::EVERY;
         };
+        if self.spell.has(now - 4.0 * TIME_TOL) && self.spell.has(now) {
+            let wake = inside.wake(usize::from(self.spell.in_probe));
+            return Wake {
+                time: wake.time.min(early(self.spell.change)),
+                ..wake
+            };
+        }
         let in_probe = self.in_probe_window(anchor, now);
         if self.in_probe_window(anchor, now - 4.0 * TIME_TOL) != in_probe {
             // The component has just changed. The clock can stand a rounding

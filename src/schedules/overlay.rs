@@ -65,10 +65,9 @@ impl Rule for Overlaid {
                 self.base = base;
                 Ok(at.ask(1))
             }
-            (_, Some(punisher)) => Ok(Next::Say(combine(
-                core::mem::take(&mut self.base),
-                punisher,
-            ))),
+            (_, Some(punisher)) => {
+                Ok(at.answer(combine(core::mem::take(&mut self.base), punisher)))
+            }
             _ => Ok(at.ask(0)),
         }
     }
@@ -90,6 +89,10 @@ impl Rule for Overlaid {
 
     fn missed(&mut self, _place: usize, missed: Missed) -> Option<Missed> {
         Some(missed)
+    }
+
+    fn is_silent(&self, _inside: &Inside<'_>) -> bool {
+        true
     }
 
     fn quiet(

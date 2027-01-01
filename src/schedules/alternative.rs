@@ -128,7 +128,7 @@ impl Rule for Either {
         } else if second.reinforced {
             (second, "second", 0)
         } else {
-            return Ok(Next::Say(Outcome::empty()));
+            return Ok(at.answer(Outcome::empty()));
         };
         at.restart_all(at.now, 1);
         at.say(other, Note::OtherReinforcer);
@@ -138,10 +138,7 @@ impl Rule for Either {
             reinforcer: winner.reinforcer,
             ..Outcome::default()
         };
-        Ok(Next::Say(out.with_meta(
-            "alternative_winner",
-            MetaValue::Str(name.to_string()),
-        )))
+        Ok(at.answer(out.with_meta("alternative_winner", MetaValue::Str(name.to_string()))))
     }
 
     fn told(&mut self, note: Note, at: &mut At<'_>) {
@@ -158,6 +155,10 @@ impl Rule for Either {
 
     fn missed(&mut self, _place: usize, missed: Missed) -> Option<Missed> {
         Some(missed)
+    }
+
+    fn is_silent(&self, _inside: &Inside<'_>) -> bool {
+        true
     }
 
     fn quiet(
