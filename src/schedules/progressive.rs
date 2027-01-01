@@ -37,7 +37,7 @@ use crate::prelude::*;
 
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
-use crate::schedule::Schedule;
+use crate::schedule::{Schedule, Wake};
 use crate::types::{Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
 
@@ -301,6 +301,21 @@ impl Schedule for ProgressiveRatio {
             return Ok(Outcome::reinforced(Reinforcer::at(now)));
         }
         Ok(Outcome::empty())
+    }
+
+    fn wake(&self) -> Wake {
+        let left = self.current_requirement.saturating_sub(self.counter);
+        Wake {
+            time: f64::INFINITY,
+            // A response to a requirement of 0 is an error.
+            after: u64::from(left).max(1),
+        }
+    }
+
+    fn missed(&mut self, last: f64, responses: u64) {
+        self.last_now = Some(last);
+        // Fewer than `wake` has said.
+        self.counter += responses as u32;
     }
 
     fn reset(&mut self) {

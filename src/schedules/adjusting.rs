@@ -23,7 +23,8 @@ use alloc::collections::BTreeMap;
 use crate::constants::TIME_TOL;
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
-use crate::schedule::Schedule;
+use crate::schedule::{Schedule, Wake};
+use crate::schedules::interval::set_up_wake;
 use crate::types::{MetaValue, Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
 
@@ -160,14 +161,18 @@ impl AdjustingSchedule {
         self.current = clamp_value(self.current + self.step_size, self.min, self.max);
     }
 
+    /// The responses of a ratio. Half rounds to even, as Python `round` does
+    /// in contingency-py.
+    fn requirement(&self) -> u64 {
+        (self.current.round_ties_even() as i64).max(1) as u64
+    }
+
     fn step_ratio(&mut self, now: f64, event: Option<&ResponseEvent>) -> Result<Outcome> {
         if event.is_none() {
             return Ok(Outcome::empty());
         }
-        // Round half to even, as Python `round` does in contingency-py.
-        let requirement = (self.current.round_ties_even() as i64).max(1) as u64;
         self.count += 1;
-        if self.count >= requirement {
+        if self.count >= self.requirement() {
             self.count = 0;
             self.advance();
             return Ok(Outcome::reinforced(Reinforcer::at(now)));
@@ -220,6 +225,29 @@ impl Schedule for AdjustingSchedule {
             AdjustingTarget::Delay | AdjustingTarget::Amount => Err(ContingencyError::Config(
                 format!("target={:?} runtime not yet implemented", self.target),
             )),
+        }
+    }
+
+    fn wake(&self) -> Wake {
+        match self.target {
+            AdjustingTarget::Ratio => Wake {
+                time: f64::INFINITY,
+                after: self.requirement().saturating_sub(self.count).max(1),
+            },
+            AdjustingTarget::Interval => match self.anchor {
+                // The first step is where the interval begins.
+                None => Wake::EVERY,
+                Some(anchor) => set_up_wake(anchor + self.current, self.last_now.unwrap_or(anchor)),
+            },
+            // Every step is an error.
+            AdjustingTarget::Delay | AdjustingTarget::Amount => Wake::EVERY,
+        }
+    }
+
+    fn missed(&mut self, last: f64, responses: u64) {
+        self.last_now = Some(last);
+        if let AdjustingTarget::Ratio = self.target {
+            self.count += responses;
         }
     }
 

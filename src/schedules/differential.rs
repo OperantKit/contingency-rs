@@ -208,6 +208,27 @@ impl Schedule for DRO {
         }
     }
 
+    fn wake(&self) -> Wake {
+        // The first step is where the interval begins.
+        let Some(anchor) = self.anchor else {
+            return Wake::EVERY;
+        };
+        Wake {
+            time: anchor + self.interval,
+            after: match self.mode {
+                // Each response starts the interval again.
+                DroMode::Resetting => 1,
+                // It only matters whether there was one.
+                DroMode::Momentary => u64::MAX,
+            },
+        }
+    }
+
+    fn missed(&mut self, last: f64, responses: u64) {
+        self.last_now = Some(last);
+        self.has_response_in_window |= responses > 0;
+    }
+
     fn reset(&mut self) {
         self.anchor = None;
         self.has_response_in_window = false;
@@ -426,6 +447,15 @@ impl Schedule for DRH {
             return Ok(Outcome::reinforced(Reinforcer::at(now)));
         }
         Ok(Outcome::empty())
+    }
+
+    fn wake(&self) -> Wake {
+        Wake::RESPONSE
+    }
+
+    fn missed(&mut self, last: f64, _responses: u64) {
+        self.last_now = Some(last);
+        self.evict_old(last);
     }
 
     fn reset(&mut self) {

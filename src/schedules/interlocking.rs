@@ -34,7 +34,7 @@ use alloc::collections::BTreeMap;
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
 use crate::helpers::decimal::linear_decay_ceil;
-use crate::schedule::Schedule;
+use crate::schedule::{Schedule, Wake};
 use crate::types::{MetaValue, Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
 
@@ -138,6 +138,19 @@ impl Schedule for InterlockingSchedule {
             return Ok(Outcome::reinforced(Reinforcer::at(now)));
         }
         Ok(Outcome::empty())
+    }
+
+    fn wake(&self) -> Wake {
+        match self.anchor {
+            // The first step is where the time counts from.
+            None => Wake::EVERY,
+            // What a response has to complete depends on when it comes.
+            Some(_) => Wake::RESPONSE,
+        }
+    }
+
+    fn missed(&mut self, last: f64, _responses: u64) {
+        self.last_now = Some(last);
     }
 
     fn state(&self) -> BTreeMap<String, MetaValue> {

@@ -188,9 +188,13 @@ fn is_spec(value: &Value) -> bool {
     value.get("type").is_some_and(Value::is_string)
 }
 
-/// The specs in the parameters of `spec`, without those inside them.
+/// The specs in the parameters of `spec`, without those inside them. A limited
+/// hold builds its interval schedule itself ([`build_limited_hold`]).
 fn specs_inside(spec: &Value) -> Vec<&Value> {
     let mut found = Vec::new();
+    if spec.get("type").and_then(Value::as_str) == Some("LimitedHold") {
+        return found;
+    }
     let mut look: Vec<&Value> = spec.get("params").into_iter().collect();
     while let Some(value) = look.pop() {
         match value {

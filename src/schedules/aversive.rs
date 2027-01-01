@@ -34,7 +34,7 @@ use alloc::collections::BTreeMap;
 use crate::constants::TIME_TOL;
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
-use crate::schedule::Schedule;
+use crate::schedule::{Schedule, Wake};
 use crate::types::{MetaValue, Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
 
@@ -150,6 +150,18 @@ impl Schedule for Sidman {
             return Ok(out);
         }
         Ok(Outcome::empty())
+    }
+
+    fn wake(&self) -> Wake {
+        // Each response postpones the shock.
+        Wake {
+            time: self.next_shock_time,
+            after: 1,
+        }
+    }
+
+    fn missed(&mut self, last: f64, _responses: u64) {
+        self.last_now = Some(last);
     }
 
     fn state(&self) -> BTreeMap<String, MetaValue> {

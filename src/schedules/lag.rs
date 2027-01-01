@@ -27,7 +27,7 @@ use alloc::collections::{BTreeMap, VecDeque};
 
 use crate::errors::ContingencyError;
 use crate::helpers::checks::{check_event, check_time};
-use crate::schedule::Schedule;
+use crate::schedule::{Schedule, Wake};
 use crate::types::{MetaValue, Outcome, Reinforcer, ResponseEvent};
 use crate::Result;
 
@@ -109,6 +109,14 @@ impl Schedule for Lag {
         } else {
             Ok(Outcome::empty())
         }
+    }
+
+    fn wake(&self) -> Wake {
+        Wake::RESPONSE
+    }
+
+    fn missed(&mut self, last: f64, _responses: u64) {
+        self.last_now = Some(last);
     }
 
     fn state(&self) -> BTreeMap<String, MetaValue> {

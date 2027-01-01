@@ -31,6 +31,12 @@ impl Wake {
         time: f64::NEG_INFINITY,
         after: 1,
     };
+    /// Every response has to be taken; a step without one only passes the
+    /// time.
+    pub(crate) const RESPONSE: Self = Self {
+        time: f64::INFINITY,
+        after: 1,
+    };
     /// No step does more than pass the time.
     pub const NEVER: Self = Self {
         time: f64::INFINITY,

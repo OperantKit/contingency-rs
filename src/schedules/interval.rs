@@ -939,6 +939,31 @@ impl<S: ArmableSchedule> Schedule for LimitedHold<S> {
         Ok(Outcome::empty())
     }
 
+    fn wake(&self) -> Wake {
+        let Some(last) = self.last_now else {
+            return Wake::EVERY;
+        };
+        let inner = self.inner.wake();
+        let arm_time = self.inner.arm_time();
+        if last + TIME_TOL < arm_time {
+            // Until then the inner schedule is not told of a response.
+            Wake {
+                time: inner.time.min(arm_time),
+                after: u64::MAX,
+            }
+        } else {
+            Wake {
+                time: inner.time.min(arm_time + self.hold),
+                after: 1,
+            }
+        }
+    }
+
+    fn missed(&mut self, last: f64, _responses: u64) {
+        self.last_now = Some(last);
+        self.inner.missed(last, 0);
+    }
+
     /// The inner schedule's answer, and `false` once the window has
     /// closed. `None` when the inner schedule offers no probe.
     fn probe_response(&self, now: f64, event: &ResponseEvent) -> Option<Result<bool>> {
@@ -998,7 +1023,7 @@ impl<S: ArmableSchedule> Schedule for LimitedHold<S> {
 
 /// [`Schedule::wake`] of a schedule whose reinforcer is set up at `due`, when
 /// its clock is at `mark`. From then on it waits for a response.
-fn set_up_wake(due: f64, mark: f64) -> Wake {
+pub(crate) fn set_up_wake(due: f64, mark: f64) -> Wake {
     if mark + TIME_TOL >= due {
         Wake {
             time: f64::INFINITY,

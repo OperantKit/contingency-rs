@@ -39,7 +39,7 @@ use crate::helpers::py_random::PyRandom;
 use crate::{
     errors::ContingencyError,
     helpers::checks::{check_event, check_time},
-    schedule::Schedule,
+    schedule::{Schedule, Wake},
     types::{MetaValue, Outcome, Reinforcer, ResponseEvent},
     Result,
 };
@@ -177,7 +177,7 @@ impl DeltaP {
                 "DeltaP requires a finite now, got {now}"
             )));
         }
-        if ulp(now) > self.interval * COARSEST_CLOCK {
+        if self.is_coarse(now) {
             return Err(ContingencyError::State(format!(
                 "DeltaP cannot resolve a cycle of {} at now={now}",
                 self.interval
@@ -195,6 +195,11 @@ impl DeltaP {
             }
         }
         check_event(now, event)
+    }
+
+    /// Whether the clock cannot tell the cycles apart at `now`.
+    fn is_coarse(&self, now: f64) -> bool {
+        ulp(now) > self.interval * COARSEST_CLOCK
     }
 
     /// When the cycle at `index` ends. Computed from the index, not by
@@ -250,6 +255,27 @@ impl Schedule for DeltaP {
             self.responded = true;
         }
         Ok(outcome)
+    }
+
+    fn wake(&self) -> Wake {
+        // The cycles count from the first step.
+        let Some(start) = self.start else {
+            return Wake::EVERY;
+        };
+        let end = self.end_of(self.cycle, start);
+        if self.is_coarse(end) {
+            // A step on such a clock is an error.
+            return Wake::EVERY;
+        }
+        Wake {
+            time: end,
+            after: u64::MAX,
+        }
+    }
+
+    fn missed(&mut self, last: f64, responses: u64) {
+        self.last_now = Some(last);
+        self.responded |= responses > 0;
     }
 
     fn reset(&mut self) {

@@ -1946,9 +1946,9 @@ mod tests {
         let seed = pick(rng, 1_000);
         let timing = ["from_reinforcer", "by_the_clock"][pick(rng, 2)];
         let (ty, params) = match if deep == 0 {
-            pick(rng, 10)
+            pick(rng, 21)
         } else {
-            10 + pick(rng, 14)
+            21 + pick(rng, 14)
         } {
             0 => ("FR", json!({"n": 1 + pick(rng, 4)})),
             1 => ("VR", json!({"mean": 2.0, "n_intervals": 3, "seed": seed})),
@@ -1969,31 +1969,70 @@ mod tests {
             7 => ("RT", json!({"mean_interval": t, "seed": seed})),
             8 => ("DRL", json!({"interval": t})),
             9 => ("DRO", json!({"interval": t})),
+            10 => ("DRO", json!({"interval": t, "dro_type": "momentary"})),
+            11 => (
+                "DRH",
+                json!({"response_count": 1 + pick(rng, 3), "time_window": t}),
+            ),
+            12 => (
+                "LimitedHold",
+                json!({"hold": 0.4, "inner": {"type": "FI",
+                       "params": {"interval": t, "timing": timing}}}),
+            ),
+            13 => (
+                "LimitedHold",
+                json!({"hold": 0.4, "inner": {"type": "VI",
+                       "params": {"mean_interval": t, "n_intervals": 3, "seed": seed,
+                                  "timing": timing, "reinforcer_duration": 0.3}}}),
+            ),
+            14 => ("ProgressiveRatio", json!({"step": "arithmetic"})),
+            15 => (
+                "AdjustingSchedule",
+                json!({"target": (["ratio", "interval"][pick(rng, 2)]),
+                       "start": 2.0, "step": 1.0, "minimum": 1.0}),
+            ),
+            16 => (
+                "InterlockingSchedule",
+                json!({"initial_ratio": 4, "decay_time": t}),
+            ),
+            17 => (
+                "Percentile",
+                json!({"target": "irt", "rank": 50, "window": 3}),
+            ),
+            18 => ("Lag", json!({"n": 1, "length": 2})),
+            19 => (
+                "DeltaP",
+                json!({"interval": t, "p_r": 0.7, "p_nor": 0.2, "seed": seed}),
+            ),
+            20 => (
+                "Sidman",
+                json!({"shock_shock_interval": t, "response_shock_interval": 1.0}),
+            ),
             n => {
                 let mut inside = || spec(rng, deep - 1);
                 let (a, b) = (inside(), inside());
                 match n {
-                    10 => ("Alternative", json!({"first": a, "second": b})),
-                    11 | 12 => ("Conjunctive", json!({"first": a, "second": b})),
-                    13 => ("Tandem", json!({"components": [a, b]})),
-                    14 => ("Chained", json!({"components": [a, b]})),
-                    15 => (
+                    21 => ("Alternative", json!({"first": a, "second": b})),
+                    22 | 23 => ("Conjunctive", json!({"first": a, "second": b})),
+                    24 => ("Tandem", json!({"components": [a, b]})),
+                    25 => ("Chained", json!({"components": [a, b]})),
+                    26 => (
                         "Multiple",
                         json!({"components": [a, b], "component_duration": t, "blackout": 0.5}),
                     ),
-                    16 => ("Mixed", json!({"components": [a, b]})),
-                    17 => (
+                    27 => ("Mixed", json!({"components": [a, b]})),
+                    28 => (
                         "Concurrent",
                         json!({"components": {"a": a, "b": b}, "cod": 0.5}),
                     ),
-                    18 => ("Overlay", json!({"base": a, "punisher": b})),
-                    19 => (
+                    29 => ("Overlay", json!({"base": a, "punisher": b})),
+                    30 => (
                         "Interpolate",
                         json!({"base": a, "probe": b, "interval": t, "probe_duration": 0.4}),
                     ),
-                    20 => ("SecondOrder", json!({"overall": a, "unit": b})),
-                    21 => ("Timeout", json!({"inner": a, "duration": t})),
-                    22 => ("ResponseCost", json!({"inner": a, "amount": 1.0})),
+                    31 => ("SecondOrder", json!({"overall": a, "unit": b})),
+                    32 => ("Timeout", json!({"inner": a, "duration": t})),
+                    33 => ("ResponseCost", json!({"inner": a, "amount": 1.0})),
                     _ => (
                         "GoNoGo",
                         json!({"seed": seed, "response_window": t, "iti": 0.5,
@@ -2040,6 +2079,17 @@ mod tests {
             }
         }
         assert!(copied > 10_000, "{copied} of {labelled}");
+    }
+
+    /// Every simple schedule of [`spec`] can be built, or the comparisons
+    /// below would leave it out without a word.
+    #[test]
+    fn every_simple_schedule_is_compared() {
+        let mut rng = PyRandom::from_seed(22);
+        for _ in 0..500 {
+            let spec = spec(&mut rng, 0);
+            assert!(crate::from_spec(&spec).is_ok(), "{spec}");
+        }
     }
 
     /// Leaving out the steps at which nothing can happen changes nothing: a
