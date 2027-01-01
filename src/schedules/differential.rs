@@ -276,6 +276,19 @@ impl Schedule for DRO {
 /// measured between consecutive responses. Steps with `event = None`
 /// never modify state beyond the monotonic-time check and never
 /// produce reinforcement.
+///
+/// The first response has no interresponse time. It is reinforced whenever
+/// it comes, as in McHugh et al. (2015). Other
+/// procedures start the timer with the session, so that a first response
+/// before `interval` is not reinforced; this schedule does not do that.
+///
+/// # References
+///
+/// McHugh, S. B., Francis, A., McAuley, J. D., Stewart, A. L., Baxter, M. G.,
+/// & Bannerman, D. M. (2015). Hippocampal acetylcholine depletion has no
+/// effect on anxiety, spatial novelty preference, or differential reward for
+/// low rates of responding (DRL) performance in rats. *Behavioral
+/// Neuroscience*, 129(4), 491-501. <https://doi.org/10.1037/bne0000072>
 #[derive(Debug, Clone)]
 pub struct DRL {
     interval: f64,
@@ -376,6 +389,25 @@ impl Schedule for DRL {
 /// rate, so a sustained high-rate train will continue to produce
 /// reinforcers on each qualifying response. Callers wanting a
 /// different policy can chain a further schedule on top.
+///
+/// The window slides: what counts is the time from the first to the last of
+/// any `response_count` consecutive responses, as in the three responses
+/// within 3 s of Nevin (1974) and the responses within 3 s of da Silva et
+/// al. (2008). It is neither a period of a fixed grid nor the leaky
+/// integrator of some apparatus of Ferster and Skinner (1957).
+///
+/// # References
+///
+/// da Silva, S. P., Maxwell, M. E., & Lattal, K. A. (2008). Concurrent
+/// resurgence and behavioral history. *Journal of the Experimental Analysis
+/// of Behavior*, 90(3), 313-331. <https://doi.org/10.1901/jeab.2008.90-313>
+///
+/// Ferster, C. B., & Skinner, B. F. (1957). *Schedules of reinforcement*.
+/// Appleton-Century-Crofts.
+///
+/// Nevin, J. A. (1974). Response strength in multiple schedules. *Journal of
+/// the Experimental Analysis of Behavior*, 21(3), 389-408.
+/// <https://doi.org/10.1901/jeab.1974.21-389>
 #[derive(Debug, Clone)]
 pub struct DRH {
     response_count: u32,

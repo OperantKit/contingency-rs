@@ -45,7 +45,7 @@
 //! reinforcement" (Ferster & Skinner, 1957, chapter 2). VI and RI take
 //! the next interval of their series. VR takes the next ratio of its
 //! series, RR goes on with its draws, and VT and RT take their next
-//! interval and time it from the next step. A progressive ratio, whose
+//! interval. FT, VT and RT time it from the reinforcer too. A progressive ratio, whose
 //! requirement only its own reinforcers raise, counts its current
 //! requirement from the reinforcer. The same holds inside a
 //! component that is itself a compound. Every other schedule returns to

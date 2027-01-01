@@ -7,7 +7,18 @@
 //! extends the window (punishment contingency for responding in
 //! timeout).
 //!
+//! # The clock of the wrapped schedule
+//!
+//! The clock of the wrapped schedule stands still during the timeout, as
+//! that of a component of `Multiple` does while another is in force. In
+//! FI 1 TO 5, a fixed interval of one minute follows each timeout of five
+//! (Ferster & Skinner, 1957, chapter 5): a clock that went on would have run
+//! out before the timeout ended. Counts of responses are not affected.
+//!
 //! # References
+//!
+//! Ferster, C. B., & Skinner, B. F. (1957). *Schedules of
+//! reinforcement*. Appleton-Century-Crofts.
 //!
 //! Leitenberg, H. (1965). Is time-out from positive reinforcement an
 //! aversive event? A review of the experimental evidence.
@@ -33,7 +44,8 @@ use crate::Result;
 /// After the inner schedule reinforces, the wrapper enters a timeout
 /// window of `duration` during which responses are ignored and no
 /// reinforcement is possible. If `reset_on_response` is true, a
-/// response within the window restarts the timeout clock.
+/// response within the window restarts the timeout clock. The clock of the
+/// inner schedule stands still meanwhile.
 ///
 /// # References
 ///
@@ -49,6 +61,68 @@ struct Window {
     duration: f64,
     reset_on_response: bool,
     timeout_ends: Option<f64>,
+    /// When the timeout in progress, or the last one, began.
+    began: f64,
+    /// The time of the timeouts that are over, which the clock of the
+    /// wrapped schedule leaves out.
+    left_out: f64,
+    /// During a timeout: when the last reinforcer came.
+    last_reinforcer: Option<f64>,
+}
+
+impl Window {
+    /// The time at `now` on the clock of the wrapped schedule.
+    fn local(&self, now: f64) -> f64 {
+        match self.timeout_ends {
+            Some(_) => self.began - self.left_out,
+            None => now - self.left_out,
+        }
+    }
+
+    /// End the timeout if it is over at `now`: the clock of the wrapped
+    /// schedule goes on from the end of the timeout. Returns whether the
+    /// wrapped schedule is in force.
+    fn go_on(&mut self, now: f64, at: &mut At<'_>) -> bool {
+        let Some(ends) = self.timeout_ends else {
+            return true;
+        };
+        if now + TIME_TOL < ends {
+            return false;
+        }
+        let local = self.local(ends);
+        self.timeout_ends = None;
+        self.left_out += ends - self.began;
+        let since = self.last_reinforcer.map(|t| (ends - t).max(0.0));
+        at.say(0, Note::Activate(local, since));
+        true
+    }
+
+    /// Take the answer of the wrapped schedule: a timeout starts at the
+    /// reinforcer.
+    fn hear(&mut self, at: &mut At<'_>) -> Result<Next> {
+        let now = at.now;
+        let outcome = at.said();
+        if outcome.reinforced {
+            if let Some(reinforcer) = outcome.reinforcer.as_mut() {
+                reinforcer.time = now;
+            }
+            let started = MetaValue::Bool(true);
+            outcome.meta.insert("timeout_started".to_string(), started);
+            at.say(0, Note::Leave(self.local(now)));
+            at.tell()?;
+            self.timeout_ends = Some(now + self.duration);
+            self.began = now;
+            self.last_reinforcer = Some(now);
+        }
+        Ok(Next::Said)
+    }
+
+    fn clear(&mut self) {
+        self.timeout_ends = None;
+        self.began = 0.0;
+        self.left_out = 0.0;
+        self.last_reinforcer = None;
+    }
 }
 
 impl core::fmt::Debug for Timeout {
@@ -79,6 +153,9 @@ impl Timeout {
             duration,
             reset_on_response,
             timeout_ends: None,
+            began: 0.0,
+            left_out: 0.0,
+            last_reinforcer: None,
         };
         Ok(Self {
             table: Table::new(rule, vec![Some(inner)]),
@@ -101,33 +178,18 @@ impl Timeout {
     }
 }
 
-impl Window {
-    /// A timeout starts at the reinforcer.
-    fn hear(&mut self, now: f64, outcome: &mut Outcome) {
-        if outcome.reinforced {
-            self.timeout_ends = Some(now + self.duration);
-            let started = MetaValue::Bool(true);
-            outcome.meta.insert("timeout_started".to_string(), started);
-        }
-    }
-}
-
 schedule_by_table!(Timeout);
 
 impl Rule for Window {
     fn step(&mut self, _place: usize, said: Option<Outcome>, at: &mut At<'_>) -> Result<Next> {
+        if let Some(outcome) = said {
+            at.answer(outcome);
+            return self.hear(at);
+        }
         let now = at.now;
-        if let Some(mut outcome) = said {
-            self.hear(now, &mut outcome);
-            return Ok(at.answer(outcome));
-        }
-        // Clear the timeout if the clock has advanced past its end.
-        if self.timeout_ends.is_some_and(|ends| now + TIME_TOL >= ends) {
-            self.timeout_ends = None;
-        }
         // Still in timeout: optionally extend on response, never step
         // inner.
-        if self.timeout_ends.is_some() {
+        if !self.go_on(now, at) {
             if at.response.is_some() && self.reset_on_response {
                 self.timeout_ends = Some(now + self.duration);
             }
@@ -135,25 +197,67 @@ impl Rule for Window {
                 at.answer(Outcome::empty().with_meta("timeout_active", MetaValue::Bool(true)))
             );
         }
-        if !at.step_simple(0, at.response.is_some())? {
-            return Ok(at.ask(0));
+        at.tell()?;
+        let local = self.local(now);
+        if !at.step_simple_at(0, local, at.response.is_some())? {
+            return Ok(Next::Ask(0, local, at.response));
         }
-        self.hear(now, at.said());
-        Ok(Next::Said)
+        self.hear(at)
     }
 
     fn told(&mut self, note: Note, at: &mut At<'_>) {
         match note {
-            Note::Reset | Note::Restart { .. } => self.timeout_ends = None,
-            Note::CancelSetUp(_) => return,
-            _ => {}
+            Note::Reset => {
+                self.clear();
+                at.pass_on(note);
+            }
+            Note::Restart { now, times, .. } => {
+                if now < self.began {
+                    // The clock was set back.
+                    self.clear();
+                } else if self.timeout_ends.take().is_some() {
+                    self.left_out += now - self.began;
+                }
+                at.restart_all(self.local(now), times);
+            }
+            Note::Activate(now, since) => {
+                if self.go_on(now, at) {
+                    at.say(0, Note::Activate(self.local(now), since));
+                } else {
+                    self.last_reinforcer = since.map(|since| now - since);
+                }
+            }
+            Note::LastReinforcer(now, since) => {
+                if self.go_on(now, at) {
+                    at.say(0, Note::LastReinforcer(self.local(now), since));
+                } else {
+                    self.last_reinforcer = since.map(|since| now - since);
+                }
+            }
+            Note::Leave(now) => {
+                if self.go_on(now, at) {
+                    at.say(0, Note::Leave(self.local(now)));
+                }
+            }
+            Note::PassOver(now) => {
+                if self.go_on(now, at) {
+                    at.say(0, Note::PassOver(self.local(now)));
+                }
+            }
+            Note::OtherReinforcer | Note::StartOver => at.pass_on(note),
+            Note::CancelSetUp(_) => {}
         }
-        at.pass_on(note);
     }
 
     fn wake(&self, _now: f64, inside: &Inside<'_>) -> Wake {
         match self.timeout_ends {
-            None => inside.wake(0),
+            None => {
+                let wake = inside.wake(0);
+                Wake {
+                    time: early(wake.time + self.left_out),
+                    ..wake
+                }
+            }
             Some(ends) => Wake {
                 time: early(ends),
                 after: if self.reset_on_response { 1 } else { u64::MAX },
@@ -169,7 +273,9 @@ impl Rule for Window {
     }
 
     fn missed(&mut self, _place: usize, missed: Missed) -> Option<Missed> {
-        self.timeout_ends.is_none().then_some(missed)
+        self.timeout_ends
+            .is_none()
+            .then(|| missed.at(self.local(missed.last)))
     }
 
     fn quiet(
@@ -179,7 +285,7 @@ impl Rule for Window {
         labels: &mut Labels,
     ) -> Option<(usize, f64)> {
         if self.timeout_ends.is_none() {
-            return Some((0, now));
+            return Some((0, self.local(now)));
         }
         labels.add("timeout_active", || MetaValue::Bool(true));
         None

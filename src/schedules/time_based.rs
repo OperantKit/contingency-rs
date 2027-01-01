@@ -389,8 +389,8 @@ impl IntervalClock {
     /// A compound delivered a reinforcer at `now`, which may be on another
     /// clock than the last step. By the clock the interval in progress goes
     /// on. Timed from the reinforcer, the next one begins at the end of the
-    /// reinforcer; without a reinforcer duration it begins at the next step
-    /// or at [`Schedule::activate`]. Returns whether a new interval begins.
+    /// reinforcer, which without a reinforcer duration is `now`. A clock that
+    /// has not started stays so. Returns whether a new interval begins.
     fn restart(&mut self, now: f64) -> bool {
         let started = self.start.is_some();
         if self.timing == Timing::ByTheClock {
@@ -402,7 +402,7 @@ impl IntervalClock {
             return false;
         }
         self.reset();
-        if started && self.reinforcer_duration > 0.0 {
+        if started {
             let end = now + self.reinforcer_duration;
             self.origin = Some(now);
             self.busy_until = Some(end);
@@ -775,9 +775,9 @@ impl Schedule for VT {
         }
     }
 
-    /// Time the next interval of the series from the next step. After
-    /// its own reinforcer (`reinforced`) that interval has already been
-    /// taken.
+    /// Time the next interval of the series from the reinforcer at `now`.
+    /// After its own reinforcer (`reinforced`) that interval has already
+    /// been taken.
     fn restart(&mut self, now: f64, reinforced: bool) {
         if self.clock.restart(now) && !reinforced {
             self.advance_requirement();
@@ -972,8 +972,8 @@ impl Schedule for RT {
         }
     }
 
-    /// Time the next interval drawn from the next step. After its own
-    /// reinforcer (`reinforced`) that interval has already been drawn.
+    /// Time the next interval drawn from the reinforcer at `now`. After its
+    /// own reinforcer (`reinforced`) that interval has already been drawn.
     fn restart(&mut self, now: f64, reinforced: bool) {
         if self.clock.restart(now) && !reinforced {
             self.required = Self::draw_interval(&mut self.current_rng, self.mean);

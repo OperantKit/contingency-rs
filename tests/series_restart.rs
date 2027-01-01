@@ -149,8 +149,7 @@ fn a_vr_inside_a_sequence_goes_on_with_its_series() {
 
 #[test]
 fn vt_and_rt_go_on_with_their_series() {
-    // After a restart the clock of FT, VT and RT starts on the next
-    // step, one time unit later than it does alone.
+    // FT, VT and RT are timed from the reinforcer, as they are alone.
     let vt = || -> Boxed { Box::new(VT::new(20.0, 12, Some(7)).unwrap()) };
     let rt = || -> Boxed { Box::new(RT::new(20.0, Some(7)).unwrap()) };
     let lengths = |s: &mut dyn Schedule| -> Vec<u32> {
@@ -162,8 +161,7 @@ fn vt_and_rt_go_on_with_their_series() {
         let mut s = alt(fr(OUT_OF_REACH), make());
         let got = lengths(s.as_mut());
         assert!(got.len() > 50, "{name}");
-        let want: Vec<u32> = alone.iter().take(got.len()).map(|l| l + 1).collect();
-        assert_eq!(got, want, "{name}");
+        assert_eq!(got, alone, "{name}");
     }
 }
 

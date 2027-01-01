@@ -283,7 +283,7 @@ fn replay(fixture: &Value, schedule: &mut dyn Schedule, rename: &[(&str, &str)],
 fn schedules_from_text_replay_the_schedule_fixtures() {
     const SIDES: Rename = &[("left", "c0"), ("right", "c1")];
     const AB: Rename = &[("a", "c0"), ("b", "c1")];
-    let pairs: [(&str, &str, Rename); 22] = [
+    let pairs: [(&str, &str, Rename); 23] = [
         ("FR5", "atomic/fr_basic.json", &[]),
         ("CRF", "atomic/crf_basic.json", &[]),
         ("EXT", "atomic/ext_basic.json", &[]),
@@ -335,6 +335,11 @@ fn schedules_from_text_replay_the_schedule_fixtures() {
         (
             "Interlock(R0=4, T=8s)",
             "progressive/interlocking_r4_t8.json",
+            &[],
+        ),
+        (
+            "FI10s TO(duration=5s, reset_on_response=false)",
+            "wrapper/timeout_fi10_to5.json",
             &[],
         ),
         (

@@ -121,8 +121,8 @@ class Schedule(Protocol):
 `SecondOrder` が単位の完了のときに単位へ呼ぶ。FI・VI・RI・LimitedHold は
 間隔を `now` から計る。`reinforced` (最後の step で自分が強化した、または
 構築・reset・restart の後に step されていない) なら引き済みの間隔を、そうでなければ次の間隔を
-使う。VR・VT・RT も同じ決まりで系列を続け、RR は抽選を続ける。VT と RT は
-間隔を次の step から計る。DeltaP は抽選を続け、次の周期を `now` から計る。累進比率は、自身の強化でだけ上がる要求数を保ち、
+使う。VR・VT・RT も同じ決まりで系列を続け、RR は抽選を続ける。FT・VT・RT も
+間隔を `now` から計る。DeltaP は抽選を続け、次の周期を `now` から計る。累進比率は、自身の強化でだけ上がる要求数を保ち、
 `now` から数え直す。Sidman は次のショックを、DiscriminatedAvoidance は試行間間隔を
 `now` から計る。Escape は `reinforced` なら試行を続け、そうでなければ試行間間隔を
 `now` から計る。`Alternative`・`Conjunctive`・`Concurrent`・`Multiple`・`Mixed`・

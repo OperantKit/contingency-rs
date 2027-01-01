@@ -140,8 +140,8 @@ pub trait Schedule: Send {
     /// instead, because `reset` would put its start back at time 0 while
     /// the clock goes on: the interval already drawn if `reinforced`,
     /// the next one otherwise. VR, VT and RT go on with their series in
-    /// the same way and RR goes on with its draws; VT and RT time the
-    /// interval from the next step. DeltaP goes on with its draws and
+    /// the same way and RR goes on with its draws; FT, VT and RT time the
+    /// interval from `now`. DeltaP goes on with its draws and
     /// times its next cycle from `now`. A progressive ratio keeps its
     /// requirement, which only its own reinforcers raise, and counts it
     /// from the reinforcer. Sidman times the next shock and

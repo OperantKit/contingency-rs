@@ -1644,19 +1644,30 @@ impl At<'_> {
     /// [`At::said`] is its answer.
     #[inline]
     pub(crate) fn step_simple(&mut self, place: usize, responds: bool) -> Result<bool> {
+        self.step_simple_at(place, self.now, responds)
+    }
+
+    /// [`At::step_simple`] at `now` on the clock of the schedule in `place`.
+    #[inline]
+    pub(crate) fn step_simple_at(
+        &mut self,
+        place: usize,
+        now: f64,
+        responds: bool,
+    ) -> Result<bool> {
         let child = self.child(place);
         let Kind::Simple(_) = self.table.rows[child as usize].kind else {
             return Ok(false);
         };
         let response = self.response.filter(|_| responds);
-        if self.table.sleeps(child, self.now, response) {
-            self.table.leave_out(child, self.now, responds);
+        if self.table.sleeps(child, now, response) {
+            self.table.leave_out(child, now, responds);
             self.row().unused[place] = false;
             *self.said() = Outcome::empty();
             return Ok(true);
         }
         let said = self.said.as_deref_mut().expect("a step has an answer");
-        self.table.step_simple(child, self.now, response, said)?;
+        self.table.step_simple(child, now, response, said)?;
         let reinforced = said.reinforced;
         self.row().unused[place] = reinforced;
         Ok(true)

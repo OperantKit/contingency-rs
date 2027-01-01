@@ -478,6 +478,11 @@ fn differential_lag_2_length_2() {
 }
 
 #[test]
+fn wrapper_timeout_fi10_to5() {
+    run_fixture("wrapper/timeout_fi10_to5.json");
+}
+
+#[test]
 fn wrapper_timeout_fr2_to3() {
     run_fixture("wrapper/timeout_fr2_to3.json");
 }
