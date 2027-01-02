@@ -172,14 +172,59 @@ pub fn spec_from_dsl_str(source: &str) -> Result<Value> {
     read(source).map(Json::into_value)
 }
 
+/// [`from_dsl_str`] with a seed for the draws the text gives no seed for.
+///
+/// The seed works as one written in an `@algorithm` around the whole text: the
+/// schedules take `seed`, `seed + 1`, ... in turn, and a seed in the text goes
+/// before it. The `bool` tells whether a schedule took one; when it is `false`,
+/// the seed has no effect. To make the values of a session known afterwards,
+/// keep the seed with the record of the session.
+///
+/// # Errors
+///
+/// Those of [`from_dsl_str`], and [`BridgeError::Config`] when `seed` does not
+/// fit in an `i64`.
+pub fn from_dsl_str_seeded(source: &str, seed: u64) -> Result<(Box<dyn Schedule>, bool)> {
+    let (spec, taken) = read_seeded(source, seed)?;
+    Ok((from_spec(&spec)?, taken))
+}
+
+/// [`spec_from_dsl_str`] with a seed for the draws the text gives no seed for;
+/// see [`from_dsl_str_seeded`].
+///
+/// # Errors
+///
+/// Those of [`spec_from_dsl_str`], and [`BridgeError::Config`] when `seed` does
+/// not fit in an `i64`.
+pub fn spec_from_dsl_str_seeded(source: &str, seed: u64) -> Result<(Value, bool)> {
+    let (spec, taken) = read_seeded(source, seed)?;
+    Ok((spec.into_value(), taken))
+}
+
+fn read_seeded(source: &str, seed: u64) -> Result<(Json, bool)> {
+    let first = i64::try_from(seed).map_err(|_| config("the seed is out of range"))?;
+    let seeds = Rc::new(Cell::new(Some(first)));
+    let around = Scope {
+        name: "fleshler-hoffman".to_string(),
+        n: None,
+        seeds: Some(Rc::clone(&seeds)),
+    };
+    let spec = read_in(source, Some(&around))?;
+    Ok((spec, seeds.get() != Some(first)))
+}
+
 fn read(source: &str) -> Result<Json> {
+    read_in(source, None)
+}
+
+fn read_in(source: &str, around: Option<&Scope>) -> Result<Json> {
     // The parser panics on some incomplete text; in a C host the panic would
     // end the process.
     let program = std::panic::catch_unwind(|| parse(source))
         .unwrap_or_else(|_| Err(DslError::parse("the parser failed", SourceSpan::new(1, 1))))?;
     check_source(&tokenize(source)?)?;
     check_size(&program)?;
-    translate(&expand_bindings(program), 1.0)
+    translate(&expand_bindings(program), 1.0, around)
 }
 
 /// Reject an annotation that none of the apparatus, context, measurement,
@@ -249,15 +294,15 @@ pub fn check_annotations(source: &str) -> Result<()> {
 /// the [module documentation](self)); [`BridgeError::Config`] for a program
 /// the engine does not run.
 pub fn to_spec(program: &Program, time_unit_seconds: f64) -> Result<Value> {
-    translate(program, time_unit_seconds).map(Json::into_value)
+    translate(program, time_unit_seconds, None).map(Json::into_value)
 }
 
-fn translate(program: &Program, time_unit_seconds: f64) -> Result<Json> {
+fn translate(program: &Program, time_unit_seconds: f64, around: Option<&Scope>) -> Result<Json> {
     let ProgramSchedule::Operant(schedule) = &program.schedule else {
         return Err(config("the program has no operant schedule"));
     };
     let schedule = apply_program_decls(program, schedule.clone())?;
-    let scope = algorithm_scope(&program.program_annotations, None)?;
+    let scope = algorithm_scope(&program.program_annotations, around)?;
     let clocks = Clocks::new(&program.program_annotations, &schedule)?;
     let components = Components::new(&program.program_annotations, &schedule);
     components.annotate_program()?;

@@ -30,6 +30,12 @@ use contingency::dsl::from_dsl_str;
 let schedule = from_dsl_str("@algorithm(\"fleshler-hoffman\", n=12, seed=42)\nConc(VI 30-s, VI 60-s, COD=2-s)")?;
 ```
 
+Without a seed in the text, the values differ each time. `dsl::from_dsl_str_seeded` takes a seed for these draws, as if it were written in an `@algorithm` around the text, and tells whether a schedule took it; a seed in the text goes before it:
+
+```rust,ignore
+let (schedule, taken) = from_dsl_str_seeded("Conc(VI 30-s, VI 60-s)", 42)?;
+```
+
 `@reinforcer(duration=, clock_resume="post_consumption")` leaves the time of the reinforcers out of the intervals, so this `FI 5-s` reinforces 9 s after the last reinforcer:
 
 ```rust,ignore

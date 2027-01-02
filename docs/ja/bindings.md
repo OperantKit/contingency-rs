@@ -30,6 +30,12 @@ use contingency::dsl::from_dsl_str;
 let schedule = from_dsl_str("@algorithm(\"fleshler-hoffman\", n=12, seed=42)\nConc(VI 30-s, VI 60-s, COD=2-s)")?;
 ```
 
+文字列にシードが無いと、値は毎回変わります。`dsl::from_dsl_str_seeded` は、こうした値に使うシードを受け取ります。文字列全体の外側に `@algorithm` で書いたのと同じ働きで、使われたかどうかも返します。文字列に書いたシードが優先します。
+
+```rust,ignore
+let (schedule, taken) = from_dsl_str_seeded("Conc(VI 30-s, VI 60-s)", 42)?;
+```
+
 `@reinforcer(duration=, clock_resume="post_consumption")` を付けると、強化子の時間を間隔から除きます。次の `FI 5-s` は、前の強化の 9 秒後に強化します。
 
 ```rust,ignore
