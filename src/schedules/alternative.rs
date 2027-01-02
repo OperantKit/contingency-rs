@@ -48,8 +48,9 @@
 //! interval. FT, VT and RT time it from the reinforcer too. A progressive ratio, whose
 //! requirement only its own reinforcers raise, counts its current
 //! requirement from the reinforcer. The same holds inside a
-//! component that is itself a compound. Every other schedule returns to
-//! its post-construction state.
+//! component that is itself a compound. Lag keeps the completed units it
+//! compares with. Every other schedule returns to its post-construction
+//! state.
 //!
 //! An external [`Schedule::reset`] call returns both components to their
 //! post-construction state and clears the Alternative's own

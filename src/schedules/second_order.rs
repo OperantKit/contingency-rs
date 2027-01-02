@@ -10,7 +10,8 @@
 //! 1. Every `step` delegates to the unit schedule.
 //! 2. If the unit reinforces, that reinforcer is suppressed, the unit
 //!    starts its next cycle at `now` ([`Schedule::restart`]: FI, VI and
-//!    RI time their next interval from there), and a synthesised `ResponseEvent` tagged
+//!    RI time their next interval from there, Lag keeps its completed
+//!    units), and a synthesised `ResponseEvent` tagged
 //!    `operandum = "__unit_completion__"` is fed to the overall at
 //!    the same `now`.
 //! 3. If the unit does *not* reinforce, the overall is still stepped

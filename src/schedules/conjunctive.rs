@@ -33,8 +33,8 @@
 //! reinforcer: FI, VI and RI, with or without a limited hold, and FT, VT,
 //! RT and DRO, also inside a component that is itself a compound, are
 //! timed from it; VR, RR, VI, VT and RT go on with their series; a
-//! progressive ratio keeps the requirement it has reached; every other
-//! schedule returns to its post-construction state. A satisfied mark is
+//! progressive ratio keeps the requirement it has reached; Lag keeps the
+//! completed units it compares with; every other schedule returns to its post-construction state. A satisfied mark is
 //! kept until the reinforcer, also for a component with a limited hold.
 //!
 //! As a component of [`crate::schedules::Multiple`] or

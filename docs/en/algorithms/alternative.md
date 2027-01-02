@@ -80,6 +80,8 @@ reinforcer:
   their post-construction state, with the same done to the schedules
   inside them. `Multiple`, `Mixed`, `Chained` and `Tandem` go
   back to their first component, whose clock runs from `now`.
+- Lag keeps the completed units it compares with and drops the responses of
+  a unit left open.
 - Every other schedule: `reset()`.
 
 ## Reset semantics

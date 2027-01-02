@@ -127,8 +127,8 @@ class Schedule(Protocol):
 `now` から計る。Escape は `reinforced` なら試行を続け、そうでなければ試行間間隔を
 `now` から計る。`Alternative`・`Conjunctive`・`Concurrent`・`Multiple`・`Mixed`・
 `Chained`・`Tandem`・`SecondOrder`・`Overlay`・`Interpolate`・`Timeout`・
-`ResponseCost` は構築直後の状態に戻り、自分の成分へ渡す。ほかのスケジュール
-は reset される。
+`ResponseCost` は構築直後の状態に戻り、自分の成分へ渡す。`Lag` は完了した
+単位を残し、書きかけの単位の反応を捨てる。ほかのスケジュールは reset される。
 
 `Conjunctive` は、強化した成分を「満たした」ものとして覚え、自分が強化子を
 出すまでその成分を step しない。そのため `now` は、その成分が強化した step より

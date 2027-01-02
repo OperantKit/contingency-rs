@@ -133,7 +133,8 @@ otherwise it times the inter-trial interval from `now`.
 `Alternative`, `Conjunctive`, `Concurrent`, `Multiple`, `Mixed`,
 `Chained`, `Tandem`, `SecondOrder`, `Overlay`, `Interpolate`, `Timeout`
 and `ResponseCost` return to their post-construction state and pass the
-call on to their components. Every other schedule is reset.
+call on to their components. `Lag` keeps its completed units and drops
+the responses of a unit left open. Every other schedule is reset.
 
 `Conjunctive` keeps a component that has reinforced as satisfied and does
 not step it again until its own reinforcer, so `now` can be later than the

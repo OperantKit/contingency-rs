@@ -151,6 +151,8 @@ pub trait Schedule: Send {
     /// Concurrent, Multiple, Mixed, Chained, Tandem, SecondOrder,
     /// Overlay, Interpolate, Timeout, ResponseCost) return to their
     /// post-construction state and pass the call on to their components.
+    /// Lag keeps its completed units and drops the responses of a unit
+    /// left open.
     fn restart(&mut self, _now: f64, _reinforced: bool) {
         self.reset();
     }

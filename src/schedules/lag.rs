@@ -19,6 +19,17 @@
 //! must differ from its 9 previous trials and the last 41 completed
 //! trials of the previous session (Page & Neuringer, 1985, pp. 432, 442).
 //!
+//! Inside a compound that restarts its components at a reinforcer
+//! (Alternative, Conjunctive, the unit of a SecondOrder),
+//! [`Schedule::restart`] keeps the completed units too: the comparison
+//! set is the previous `n` units whether or not they were reinforced, so
+//! a reinforcer does not empty it. `Alternative(Lag 1, EXT)` therefore
+//! decides as `Lag 1` alone. A unit left open, which happens when the
+//! other component delivers the reinforcer, is dropped, as FR and VR
+//! drop their count. Responses that the compound does not pass on, such
+//! as those a Conjunctive receives after its Lag has been satisfied, are
+//! in no unit.
+//!
 //! On a single operandum every unit is the same, so `Lag n` with
 //! `n >= 1` reinforces only the first unit.
 //!
@@ -155,6 +166,14 @@ impl Schedule for Lag {
 
     fn tells_set_up(&self) -> bool {
         true
+    }
+
+    /// Keep the last `n` completed units and drop the responses of a
+    /// unit left open. The time check starts again, as `now` may be on
+    /// another clock than the last step.
+    fn restart(&mut self, _now: f64, _reinforced: bool) {
+        self.current.clear();
+        self.last_now = None;
     }
 }
 
