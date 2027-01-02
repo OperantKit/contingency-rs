@@ -4,7 +4,7 @@
 
 **強化随伴性の実行系。**
 
-強化スケジュールを、時刻と反応の列を受け取り、強化の判定を返す状態機械として実装する。`operant` と `operant-rs` のセッションは、この判定の上に立つ。Rust・C・Swift・Kotlin・Python・WebAssembly から、同一の実装を呼び出せる。
+強化スケジュールを、時刻と反応の列を受け取り、強化の判定を返す状態機械として実装する。`operantkit-py` と `operantkit` のセッションは、この判定の上に立つ。Rust・C・Swift・Kotlin・Python・WebAssembly から、同一の実装を呼び出せる。
 
 ```text
 step : (状態, 時刻, 反応?) → (状態′, 判定)

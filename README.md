@@ -4,7 +4,7 @@
 
 **An execution engine for contingencies of reinforcement.**
 
-A schedule of reinforcement is implemented as a state machine that takes a sequence of times and responses and returns decisions to reinforce. Sessions of `operant` and `operant-rs` rest on these decisions. Rust, C, Swift, Kotlin, Python, and WebAssembly call one and the same implementation.
+A schedule of reinforcement is implemented as a state machine that takes a sequence of times and responses and returns decisions to reinforce. Sessions of `operantkit-py` and `operantkit` rest on these decisions. Rust, C, Swift, Kotlin, Python, and WebAssembly call one and the same implementation.
 
 ```text
 step : (state, time, response?) → (state′, outcome)
